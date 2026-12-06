@@ -1,0 +1,12 @@
+venv/
+__pycache__/
+*.pyc
+*.pt
+*.jpg
+*.jpeg
+*.png
+snap*.jpg
+overlay_*
+*.npy
+.env
+.DS_Store
