@@ -2,7 +2,7 @@
 
 Research prototype for detecting and outlining pressure injuries (bedsores) in camera images, using a local vision model (Gemma via Ollama) and a YOLO classifier.
 
-**Not a medical device.** Not clinically validated yet (expected clinical trials; end of 2026)
+**Made for a medical device.** Not clinically validated yet (expected clinical trials; end of 2026)
 
 ## Files
 - `segment_local.py`: outlines a wound in one image using Gemma through Ollama
