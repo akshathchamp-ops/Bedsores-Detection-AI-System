@@ -6,7 +6,8 @@ import numpy as np
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
 
-from segment_local import ask_local, COLORS
+from derma.wound import draw_outline, refine, track
+from segment_local import ask_local
 
 REPO = "MrCzaro/Pressure_sore_classifier_YOLO"
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -65,94 +66,6 @@ def gemma_worker():
         with lock:
             shared["gemma_result"] = result
             shared["status"] = f"Gemma: {result[1]}" if result else "Gemma: no wound found"
-
-
-def track(prev_gray, gray, poly):
-    mask = np.zeros(gray.shape, np.uint8)
-    cv2.fillPoly(mask, [poly.astype(np.int32)], 255)
-    p0 = cv2.goodFeaturesToTrack(prev_gray, maxCorners=100, qualityLevel=0.01, minDistance=5, mask=mask)
-    if p0 is None or len(p0) < 6:
-        return poly
-    p1, st, _ = cv2.calcOpticalFlowPyrLK(prev_gray, gray, p0, None, winSize=(21, 21), maxLevel=3)
-    ok = st.flatten() == 1
-    good0, good1 = p0[ok], p1[ok]
-    if len(good0) < 6:
-        return poly
-    M, _ = cv2.estimateAffinePartial2D(good0, good1, method=cv2.RANSAC, ransacReprojThreshold=3.0)
-    if M is None:
-        return poly
-    return cv2.transform(poly.reshape(-1, 1, 2), M.astype(np.float32)).reshape(-1, 2).astype(np.float32)
-
-
-def _grabcut(frame, poly):
-    h, w = frame.shape[:2]
-    x, y, bw, bh = cv2.boundingRect(poly.astype(np.int32))
-    pad = int(max(bw, bh) * 0.3) + 5
-    x0, y0 = max(0, x - pad), max(0, y - pad)
-    x1, y1 = min(w, x + bw + pad), min(h, y + bh + pad)
-    roi = frame[y0:y1, x0:x1]
-    if roi.shape[0] < 20 or roi.shape[1] < 20:
-        return poly
-
-    scale = min(1.0, 300 / max(roi.shape[:2]))
-    small = cv2.resize(roi, None, fx=scale, fy=scale)
-    local = ((poly - np.array([x0, y0], np.float32)) * scale).astype(np.int32)
-
-    inside = np.zeros(small.shape[:2], np.uint8)
-    cv2.fillPoly(inside, [local], 255)
-    outer = cv2.dilate(inside, np.ones((25, 25), np.uint8))
-    eroded = cv2.erode(inside, np.ones((9, 9), np.uint8))
-
-    gc_mask = np.full(small.shape[:2], cv2.GC_BGD, np.uint8)
-    gc_mask[outer > 0] = cv2.GC_PR_BGD
-    gc_mask[inside > 0] = cv2.GC_PR_FGD
-    gc_mask[eroded > 0] = cv2.GC_FGD
-
-    # GrabCut needs both wound and background pixels, or it crashes
-    has_fg = np.count_nonzero((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)) > 0
-    has_bg = np.count_nonzero((gc_mask == cv2.GC_BGD) | (gc_mask == cv2.GC_PR_BGD)) > 0
-    if not (has_fg and has_bg):
-        return poly
-
-    bgd = np.zeros((1, 65), np.float64)
-    fgd = np.zeros((1, 65), np.float64)
-    cv2.grabCut(small, gc_mask, None, bgd, fgd, 3, cv2.GC_INIT_WITH_MASK)
-
-    fg = np.where((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
-    cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    if not cnts:
-        return poly
-    c = max(cnts, key=cv2.contourArea)
-    # Reject refinements that changed the size a lot (likely a bad grab)
-    ratio = cv2.contourArea(c) / max(1.0, cv2.contourArea(local.reshape(-1, 1, 2)))
-    if not (0.5 < ratio < 2.0):
-        return poly
-    approx = cv2.approxPolyDP(c, 0.004 * cv2.arcLength(c, True), True).reshape(-1, 2)
-    if len(approx) < 3:
-        return poly
-    return (approx / scale + np.array([x0, y0])).astype(np.float32)
-
-
-def refine(frame, poly):
-    try:
-        return _grabcut(frame, poly)
-    except cv2.error:
-        return poly
-
-
-def draw_outline(img, poly, stage, conf):
-    pts = poly.astype(np.int32)
-    color = COLORS.get(stage, (255, 255, 255))
-    overlay = img.copy()
-    cv2.fillPoly(overlay, [pts], color)
-    img[:] = cv2.addWeighted(overlay, 0.4, img, 0.6, 0)
-    cv2.polylines(img, [pts], True, color, 3)
-
-    label = f"{stage} {conf:.2f}"
-    x, y = int(pts[:, 0].min()), int(pts[:, 1].min())
-    (tw, th), _ = cv2.getTextSize(label, FONT, 0.7, 2)
-    cv2.rectangle(img, (x, max(0, y - th - 14)), (x + tw + 12, y), color, -1)
-    cv2.putText(img, label, (x + 6, max(th, y - 7)), FONT, 0.7, (255, 255, 255), 2)
 
 
 def main():

@@ -10,3 +10,9 @@ overlay_*
 *.npy
 .env
 .DS_Store
+models/
+logs/
+reports/
+out/
+calibration.json
+*.task

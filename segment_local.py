@@ -32,8 +32,15 @@ Return ONLY a JSON object, with no other text:
 """
 
 def ask_local(path):
-    with open(path, "rb") as f:
-        data = base64.standard_b64encode(f.read()).decode()
+    """path: an image file path, or a BGR numpy frame."""
+    if isinstance(path, np.ndarray):
+        ok, buf = cv2.imencode(".jpg", path, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        if not ok:
+            raise ValueError("Could not encode frame")
+        data = base64.standard_b64encode(buf.tobytes()).decode()
+    else:
+        with open(path, "rb") as f:
+            data = base64.standard_b64encode(f.read()).decode()
 
     payload = {
         "model": MODEL,
