@@ -19,6 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .patient.animals import PRESSURE_POINTS, TURN_MINUTES, AnimalTracker, AnimalWorker, animal_warnings
 from .patient.body import OutlineExtractor
 from .patient.guidance import check_position, guide_for, trunk_twist
 from .patient.posture import (UNKNOWN, ZONES, BodyGeometry, MovementTracker, PostureReading,
@@ -151,13 +152,21 @@ class FrameState:
     trend: dict | None = None
     warnings: list = field(default_factory=list)
     checks: list = field(default_factory=list)
+    animals: list = field(default_factory=list)
+    animal_species: str | None = None
+    animal_still_min: float = 0.0
 
 
 class Engine:
     def __init__(self, pose, worker=None, turn_minutes: float = 120.0, px_per_cm: float | None = None,
-                 wound_sites=(), log_dir: str | Path = "logs", clock=time.time):
+                 wound_sites=(), log_dir: str | Path = "logs", clock=time.time, animals=None):
         self.pose = pose
         self.worker = worker or WoundWorker(False)
+        self.animals = animals or AnimalWorker(False)
+        self.animal_tracker = AnimalTracker(clock=clock)
+        self._animal_seq = -1
+        self._animal_logged: str | None = None
+        self._animal_list: list = []
         self.clock = clock
         self.smoother = PostureSmoother()
         self.monitor = RepositionMonitor(turn_minutes, clock=clock)
@@ -207,6 +216,7 @@ class Engine:
         aspect = fw / fh
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         self.worker.push(frame)
+        self.animals.push(frame)
 
         res = self.pose(frame, int((now - self.t0) * 1000))
         reading = classify_posture(res.landmarks, aspect)
@@ -248,7 +258,24 @@ class Engine:
                 self.log.write("scan", f"{self.wound.label} ({self.wound.wound_type}) at {site}, "
                                        f"confidence {self.wound.confidence:.2f}" + (f", PUSH {push}" if push else ""))
 
+        seq, found = self.animals.latest()
+        if seq != self._animal_seq:
+            self._animal_seq = seq
+            self._animal_list = found
+            species = self.animal_tracker.update(found, now)
+            if species != self._animal_logged:
+                if species:
+                    a = self.animal_tracker.main
+                    conf = f", confidence {a.confidence:.2f}" if a and a.species == species else ""
+                    self.log.write("animal", f"{species.capitalize()} detected{conf}", now)
+                elif self._animal_logged:
+                    self.log.write("animal", f"{self._animal_logged.capitalize()} out of view", now)
+                self._animal_logged = species
+        animal_species = self.animal_tracker.species
+        animal_still = self.animal_tracker.still_minutes(now)
+
         warnings = posture_warnings(posture, geom, self.monitor, still)
+        warnings += animal_warnings(animal_species, animal_still)
         checks = check_position(posture, geom, trunk_twist(res.landmarks, aspect))
 
         for e in self.monitor.events[self._n_events:]:
@@ -267,11 +294,13 @@ class Engine:
                 del self._alert_times[key]
 
         self.last = FrameState((fh, fw), now, res.landmarks, outline, reading, posture, geom, still, zones,
-                               self.wound, wound_zone, self.assessment, self.trend, warnings, checks)
+                               self.wound, wound_zone, self.assessment, self.trend, warnings, checks,
+                               self._animal_list, animal_species, animal_still)
         return self.last
 
     def close(self):
         self.worker.running = False
+        self.animals.running = False
         if hasattr(self.pose, "close"):
             self.pose.close()
 
@@ -322,6 +351,17 @@ def state_dict(s: FrameState, eng: Engine) -> dict:
         "warnings": s.warnings,
         "checks": [{"ok": c.ok, "text": c.text} for c in s.checks],
         "guide": {"posture": target, "turning": turning, "steps": guide_for(target)},
+        "animals": {
+            "state": eng.animals.state, "detail": eng.animals.detail,
+            "species": s.animal_species,
+            "still_min": _r(s.animal_still_min, 2),
+            "turn_minutes": TURN_MINUTES.get(s.animal_species or "", None),
+            "points": PRESSURE_POINTS.get(s.animal_species or "", []),
+            "items": [{"species": a.species, "label": a.label, "confidence": _r(a.confidence, 2),
+                       "box": [_r(v) for v in a.box],
+                       "poly": None if a.poly is None else [[_r(x), _r(y)] for x, y in a.poly]}
+                      for a in s.animals],
+        },
         "events": list(eng.log.recent)[-60:][::-1],
         "known_sites": sorted({z[0] for zs in ZONES.values() for z in zs}),
     }

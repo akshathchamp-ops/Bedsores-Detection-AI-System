@@ -15,6 +15,7 @@
     <span class="chip" id="chip-cam"><i class="dot"></i><span>Starting camera</span></span>
     <span class="chip mono" id="chip-fps">-- fps</span>
     <span class="chip" id="chip-cls"><i class="dot"></i><span>Classifier</span></span>
+    <span class="chip" id="chip-animal"><i class="dot"></i><span>Animal model</span></span>
     <span class="chip" id="chip-scan"><i class="dot"></i><span>Gemma idle</span></span>
   </div>
   <div class="actions">
@@ -31,6 +32,7 @@
       <label class="tog"><input type="checkbox" id="l-skeleton" checked> Skeleton <kbd>K</kbd></label>
       <label class="tog"><input type="checkbox" id="l-zones" checked> Pressure points <kbd>Z</kbd></label>
       <label class="tog"><input type="checkbox" id="l-wound" checked> Wound <kbd>W</kbd></label>
+      <label class="tog"><input type="checkbox" id="l-animals" checked> Animals <kbd>A</kbd></label>
       <label class="tog"><input type="checkbox" id="l-labels"> Labels <kbd>L</kbd></label>
       <span class="sep"></span>
       <label class="tog"><input type="checkbox" id="l-mirror"> Mirror <kbd>M</kbd></label>
@@ -53,6 +55,10 @@
     <div class="panel">
       <div class="panel-h">Position <span class="meta" id="pos-meta"></span></div>
       <div class="panel-b" id="pos"></div>
+    </div>
+    <div class="panel" id="animal-panel">
+      <div class="panel-h">Animal <span class="meta" id="animal-meta"></span></div>
+      <div class="panel-b" id="animal"></div>
     </div>
     <div class="panel" id="alerts-panel">
       <div class="panel-h">Alerts <span class="meta" id="alerts-meta"></span></div>

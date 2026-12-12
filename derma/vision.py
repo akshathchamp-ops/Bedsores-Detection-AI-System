@@ -23,10 +23,14 @@ MODELS = {
 }
 
 
-def model_path(name: str) -> str:
+def models_dir() -> Path:
     folder = Path(os.environ.get("DERMA_MODELS", Path(__file__).resolve().parent.parent / "models"))
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / Path(MODELS[name]).name
+    return folder
+
+
+def model_path(name: str) -> str:
+    path = models_dir() / Path(MODELS[name]).name
     if not path.exists():
         print(f"Downloading {path.name} ...")
         tmp = path.with_suffix(".part")

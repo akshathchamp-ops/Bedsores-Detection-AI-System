@@ -30,7 +30,7 @@ derma-ui                          # live camera in the browser, no projector nee
 derma                             # bedside app with projector (same as: python -m derma)
 ```
 
-`derma-ui` opens http://127.0.0.1:8765: the live feed with the body outline, skeleton, pressure points and wound outline drawn on top, plus position, alerts, checks, wound and pressure load panels. `derma-ui --no-wound` runs without Ollama or the YOLO models. `derma-ui --demo` shows a simulated patient without a camera (`--demo empty` and `--demo error` show those states).
+`derma-ui` opens http://127.0.0.1:8765: the live feed with the body outline, skeleton, pressure points and wound outline drawn on top, plus position, alerts, checks, wound and pressure load panels. It also finds animals (dogs, cats, horses, cows, sheep, birds and more), outlines them, names the species and lists the pressure points to check for that animal. `derma-ui --no-wound` runs without Ollama or the YOLO models. `derma-ui --demo` shows a simulated patient without a camera (`--demo empty` and `--demo error` show those states).
 
 Common options:
 

@@ -9,7 +9,7 @@ const POSTURE_NAMES = {
 };
 const pname = (p) => POSTURE_NAMES[p] || p;
 const nextName = (p) => (p === "left lateral" || p === "right lateral") ? `${pname(p)}, 30° tilt` : pname(p);
-const KIND = { posture: "Position", scan: "Scan", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings" };
+const KIND = { posture: "Position", scan: "Scan", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings", animal: "Animal" };
 const TISSUE = [["granulation", "#C2413B"], ["slough", "#E3B341"], ["necrotic", "#2B2B2B"], ["epithelial", "#E9A6B5"], ["other", "#CFCFC9"]];
 const SKELETON = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32]];
 const RISK = (r) => r >= 1 ? "#DC2626" : r >= 0.6 ? "#D97706" : "#16A34A";
@@ -66,7 +66,7 @@ document.addEventListener("click", (e) => {
   if (b) act(b.dataset.act);
 });
 
-const TOGGLES = { o: "l-outline", k: "l-skeleton", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror" };
+const TOGGLES = { o: "l-outline", k: "l-skeleton", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror", a: "l-animals" };
 for (const id of Object.values(TOGGLES)) {
   const el = $(id);
   const saved = localStorage.getItem(id);
@@ -133,6 +133,24 @@ function draw() {
       if (labels) tagAt(g, x + 14, y - 9, `${z.name}  ${Math.round(z.load_min)}m`);
     }
   }
+  const an = S.animals || {};
+  if ($("l-animals").checked && an.items) {
+    for (const a of an.items) {
+      if (a.poly && a.poly.length > 2) {
+        path(a.poly);
+        g.lineJoin = "round";
+        g.fillStyle = "rgba(37,99,235,.10)"; g.fill();
+        g.strokeStyle = "rgba(255,255,255,.9)"; g.lineWidth = 4; g.stroke();
+        g.strokeStyle = "#2563EB"; g.lineWidth = 2; g.stroke();
+      } else {
+        const [x1, y1] = P(a.box[0], a.box[1]), [x2, y2] = P(a.box[2], a.box[3]);
+        g.strokeStyle = "#2563EB"; g.lineWidth = 2; g.strokeRect(Math.min(x1, x2), y1, Math.abs(x2 - x1), y2 - y1);
+      }
+      const [x1] = P(a.box[0], a.box[1]), [x2] = P(a.box[2], a.box[1]);
+      const [, y] = P(0, a.box[1]);
+      tagAt(g, Math.min(x1, x2), Math.max(r.y + 2, y - 22), `${a.label} · ${num(a.confidence, 2)}`, "#2563EB");
+    }
+  }
   if ($("l-wound").checked && S.wound && S.wound.poly) {
     path(S.wound.poly);
     g.fillStyle = "rgba(220,38,38,.18)"; g.fill();
@@ -164,6 +182,10 @@ function renderTop() {
   const cls = { ready: ["live", `Classifier: ${c.label} ${num(c.conf, 2)}`], loading: ["busy", "Classifier loading"],
     unavailable: ["bad", "Classifier unavailable"], off: ["", "Wound models off"] }[c.state] || ["", "Classifier"];
   chip($("chip-cls"), cls[0], cls[1], c.detail || cls[1]);
+  const an = S.animals || {};
+  const anc = { ready: an.items && an.items.length ? ["live", `${an.items.length === 1 ? an.items[0].label : an.items.length + " animals"} in view`] : ["", "No animal"],
+    loading: ["busy", "Animal model loading"], unavailable: ["bad", "Animal model unavailable"], off: ["", "Animal model off"] }[an.state] || ["", "Animal model"];
+  chip($("chip-animal"), anc[0], anc[1], an.detail || anc[1]);
   const sc = S.scan || {};
   const scn = { scanning: ["busy", `Scanning ${num(sc.elapsed, 0)} s`], error: ["bad", "Scan failed"], found: ["live", `Found ${sc.detail}`],
     none: ["warn", "Nothing found"], idle: ["", "Gemma idle"] }[sc.state] || ["", "Gemma idle"];
@@ -179,7 +201,7 @@ function renderViewport() {
   let html = "";
   if (cam.state === "error") html = `<b>Camera unavailable</b><span>${esc(cam.detail)}</span>`;
   else if (cam.state === "starting") html = `<b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span>`;
-  else if (S.posture && S.posture.raw === "unknown" && !S.landmarks) html = `<b>No patient in view</b><span>The shoulders and hips need to be visible. Check the camera angle, or fold the blanket back.</span>`;
+  else if (S.posture && S.posture.raw === "unknown" && !S.landmarks && !((S.animals || {}).items || []).length) html = `<b>No patient in view</b><span>The shoulders and hips need to be visible. Check the camera angle, or fold the blanket back.</span>`;
   msg.hidden = !html;
   msg.style.background = cam.state === "live" || cam.state === "paused" ? "rgba(27,27,26,.55)" : "transparent";
   if (html) setHTML(msg, html);
@@ -226,6 +248,40 @@ function renderPosition() {
       <span class="k">Next position</span><span class="v">${esc(nextName(p.next))}${avoid}</span>
       <span class="k">Interval</span><span class="v mono">${Math.round(p.interval)} min</span>
     </div>`);
+}
+
+function renderAnimal() {
+  const an = S.animals || {}, items = an.items || [];
+  const panel = $("animal-panel");
+  setText($("animal-meta"), items.length > 1 ? `${items.length} in view` : "");
+  if (an.state === "off") { setHTML($("animal"), `<div class="empty">Animal detection is off. Restart without --no-animals to use it.</div>`); return; }
+  if (an.state === "loading") {
+    setHTML($("animal"), `<div class="stack"><b style="font-weight:500">Loading animal model</b><div class="loading-bar"><i></i></div><div class="faint">The first run downloads about 6 MB.</div></div>`);
+    return;
+  }
+  if (an.state === "unavailable") { setHTML($("animal"), `<div class="error-box"><b style="font-weight:500">Animal model unavailable.</b> ${esc(an.detail)}</div>`); return; }
+  if (!an.species) {
+    setHTML($("animal"), `<div class="empty"><b>No animal in view</b>Detects dogs, cats, horses, cows, sheep, birds, elephants, bears, zebras and giraffes.</div>`);
+    return;
+  }
+  const main = items.find((a) => a.species === an.species) || items[0];
+  const limit = an.turn_minutes;
+  const frac = limit ? Math.min(1, an.still_min / limit) : 0;
+  const cls = frac >= 1 ? "bad" : frac > 0.8 ? "warn" : "ok";
+  const others = items.filter((a) => a !== main);
+  setHTML($("animal"), `
+    <div class="big">${esc(an.species.charAt(0).toUpperCase() + an.species.slice(1))}</div>
+    <div class="sub">${main ? `Detected ${num(main.confidence, 2)} confidence` : "Out of view; last seen recently"}</div>
+    <div class="divider"></div>
+    <div class="kv">
+      <span class="k">Still for</span><span class="v mono">${hms(an.still_min)}</span>
+      ${limit ? `<span class="k">Turn due</span><span class="v">${frac >= 1 ? `<span style="color:var(--bad)">Now</span>` : `after ${limit} min still`}</span>
+      <span class="k"></span><span class="v"><div class="bar ${cls}"><i style="width:${(frac * 100).toFixed(1)}%"></i></div></span>` : ""}
+    </div>
+    <div class="divider"></div>
+    <div class="muted" style="margin-bottom:6px">Pressure points to check and pad</div>
+    <div class="sites">${(an.points || []).map((p) => `<span class="site">${esc(p)}</span>`).join("")}</div>
+    ${others.length ? `<div class="divider"></div><div class="faint">Also in view: ${others.map((a) => `${esc(a.label)} ${num(a.confidence, 2)}`).join(", ")}</div>` : ""}`);
 }
 
 function renderAlerts() {
@@ -338,7 +394,7 @@ function renderEvents() {
 
 function render() {
   renderTop(); renderViewport();
-  if (S.posture) { renderMetrics(); renderPosition(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderEvents(); }
+  if (S.posture) { renderMetrics(); renderPosition(); renderAnimal(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderEvents(); }
   draw();
 }
 

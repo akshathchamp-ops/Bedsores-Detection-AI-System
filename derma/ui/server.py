@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 
 from ..engine import Engine, WoundWorker, state_dict
+from ..patient.animals import AnimalWorker
 
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -224,6 +225,7 @@ def parse_args(argv=None):
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
     p.add_argument("--no-wound", action="store_true", help="skip YOLO / Gemma wound models")
+    p.add_argument("--no-animals", action="store_true", help="skip the animal detector")
     p.add_argument("--pose-model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
     p.add_argument("--turn-minutes", type=float, default=120.0)
     p.add_argument("--px-per-cm", type=float, default=None)
@@ -239,8 +241,12 @@ def build_runner(args) -> Runner:
         log_dir = tempfile.mkdtemp(prefix="derma-demo-")
 
         def factory():
+            animals = AnimalWorker(False)
+            animals.state = "unavailable" if args.demo == "error" else "ready"
+            if args.demo == "error":
+                animals.detail = "No module named 'ultralytics'. Install with: pip install -e \".[yolo]\""
             eng = Engine(DemoPose(feed), DemoWorker(feed), args.turn_minutes, args.px_per_cm or 21.5,
-                         args.wound_site, log_dir)
+                         args.wound_site, log_dir, animals=animals)
             seed_session(eng, args.demo)
             return eng
         return Runner(lambda: feed, factory, f"Demo feed ({args.demo})")
@@ -248,7 +254,8 @@ def build_runner(args) -> Runner:
     def factory():
         from ..vision import PoseSegmenter
         eng = Engine(PoseSegmenter(args.pose_model), WoundWorker(not args.no_wound), args.turn_minutes,
-                     args.px_per_cm, args.wound_site, args.log_dir)
+                     args.px_per_cm, args.wound_site, args.log_dir,
+                     animals=AnimalWorker(not args.no_animals))
         eng.log.write("session", f"Session started. Camera {args.camera}, turn interval {args.turn_minutes:.0f} min")
         return eng
 

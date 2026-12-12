@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.0
+- Animal patients: detects and outlines dogs, cats, horses, cows, sheep, birds, elephants, bears, zebras and giraffes (YOLO11 segmentation, downloads once, about 6 MB) and names the species.
+- Animal panel with species, how long it has stayed still, a turn reminder and the pressure points to check for that species.
+- Wound scans now handle fur and animal skin.
+- `derma-ui --no-animals` to switch it off.
+
 ## 2.3.0
 - `derma-ui`: browser monitor for testing with a live camera and no projector. Live feed with outline, skeleton, pressure points and wound overlay; panels for position, alerts, checks, wound assessment and healing trend, pressure load, session settings and events. `--demo` mode with normal, empty and error states.
 - Shared `Engine` used by both the projector app and the browser UI.

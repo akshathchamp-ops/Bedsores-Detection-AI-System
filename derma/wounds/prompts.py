@@ -9,6 +9,8 @@ EXUDATE = ["none", "light", "moderate", "heavy"]
 
 WOUND_PROMPT = f"""You are helping with a research prototype that finds and outlines skin wounds in photos:
 pressure injuries (bedsores) and other open wounds.
+The patient may be a person or an animal (for example a dog, cat, horse or cow). On animals, look
+through the fur, and do not count normal paw pads, calluses, nipples or skin folds as wounds.
 Look at this image. If a wound or pressure injury is visible, outline the edge of the largest one.
 
 Return ONLY a JSON object, with no other text and no code fences:
