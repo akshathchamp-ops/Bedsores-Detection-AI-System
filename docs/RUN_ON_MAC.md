@@ -24,7 +24,7 @@ If you already have a copy, update it instead: `cd Bedsores-Detection-AI-System 
 
 ## 2. Install
 
-Use Python 3.10–3.13 (`python3 --version`). If yours is older or missing, install it from python.org or with `brew install python@3.12`.
+Use Python 3.10 or newer (`python3 --version`). If yours is older or missing, install it from python.org or with `brew install python@3.12`.
 
 ```bash
 python3 -m venv venv

@@ -5,13 +5,16 @@ git pull -q 2>/dev/null
 
 if [ ! -x venv/bin/python ]; then
   PY=""
-  for v in python3.13 python3.12 python3.11 python3.10 python3; do
-    if command -v "$v" >/dev/null && "$v" -c 'import sys; sys.exit(not (3,10) <= sys.version_info[:2] <= (3,13))'; then
+  for v in python3.13 python3.12 python3.14 python3.15 python3.11 python3.10 \
+           /Library/Frameworks/Python.framework/Versions/3.1*/bin/python3 \
+           /opt/homebrew/bin/python3 /usr/local/bin/python3 python3; do
+    if command -v "$v" >/dev/null 2>&1 && "$v" -c 'import sys; sys.exit(sys.version_info[:2] < (3,10))' 2>/dev/null; then
       PY="$v"; break
     fi
   done
   if [ -z "$PY" ]; then
-    echo "Python 3.10 to 3.13 is needed. Install it from https://www.python.org/downloads/ and try again."
+    echo "Found: $(python3 --version 2>&1)"
+    echo "Python 3.10 or newer is needed. Install it from https://www.python.org/downloads/ and try again."
     read -r -p "Press Enter to close." _; exit 1
   fi
   echo "First run: setting up (a few minutes)..."
