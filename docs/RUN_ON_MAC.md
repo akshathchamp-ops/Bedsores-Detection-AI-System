@@ -1,5 +1,15 @@
 # Running it on a Mac
 
+## The short way
+
+1. Download the project (green **Code** button on GitHub → **Download ZIP**, then unzip it), or `git clone` it.
+2. Double-click **start.command**.
+   - If macOS says it can't be opened: right-click it → **Open** → **Open**.
+   - Allow Terminal to use the camera when asked.
+3. The browser opens. Close the Terminal window to stop.
+
+Everything below is the manual way.
+
 ## 1. Get the code
 
 In Terminal:

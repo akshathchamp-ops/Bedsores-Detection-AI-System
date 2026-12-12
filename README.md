@@ -13,7 +13,13 @@ A bedside assistant for **bedsores (pressure injuries) and open wounds**, built 
 
 > **Made for a medical device.** Research prototype, not clinically validated (clinical trials expected end of 2026). Not for diagnosis or treatment decisions.
 
-## Quick start
+## Start
+
+On a Mac, double-click **start.command** in the project folder. That's it.
+
+The first time takes a few minutes to set up. Then the browser opens with your camera, the body outline and the pressure points. To stop, close the Terminal window.
+
+## Developer setup
 
 ```bash
 python3 -m venv venv && source venv/bin/activate
