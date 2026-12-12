@@ -4,6 +4,7 @@ A bedside assistant for **bedsores (pressure injuries) and open wounds**, built 
 
 - **Posture for bedsore prevention.** Supine, prone, left or right side, sitting. Side tilt, head-of-bed angle, minutes without movement and a repositioning timer.
 - **Projected onto the patient.** The body outline and at-risk pressure points, coloured by how long each has borne weight, plus a flashing alert when a turn is due.
+- **Correct lying position.** A projected guide for each position (30° side tilt, heels floated, head of bed 30° or lower, pillow between knees). The camera checks tilt, head-of-bed angle and trunk twist automatically.
 - **Wound off-loading.** It remembers where wounds are, warns if the patient lies on one, and never suggests a turn onto it.
 - **Touch-screen projection.** The camera watches the clinician's hands. Hold a fingertip on a projected button, or pinch over it.
 - **Wound detection.** Bedsore stage (I–IV, DTI, unstageable), plus surgical wounds, diabetic foot, venous and arterial ulcers, burns, lacerations, abrasions and skin tears.
@@ -18,7 +19,7 @@ A bedside assistant for **bedsores (pressure injuries) and open wounds**, built 
 python3 -m venv venv && source venv/bin/activate
 pip install -e ".[yolo,dev]"      # or: make install
 ollama pull gemma4:e4b            # only for wound outlines and typing
-pytest -q                         # 44 tests, no camera needed
+pytest -q                         # 49 tests, no camera needed
 derma                             # start the bedside app (same as: python -m derma)
 ```
 
@@ -31,8 +32,8 @@ derma --wound-site sacrum --wound-site "heel L"  # known wounds to keep off-load
 derma --no-projector                             # monitor window only
 ```
 
-**Keys:** `q` quit · `s` scan wound · `o` outline · `z` pressure zones · `t` log a turn · `f` freeze · `c` auto-calibrate · `m` 4-click calibrate.
-**Projected buttons:** Scan wound, Outline, Pressure, Log turn, Freeze, Calibrate.
+**Keys:** `q` quit · `s` scan wound · `o` outline · `z` pressure zones · `g` position guide · `t` log a turn · `f` freeze · `c` auto-calibrate · `m` 4-click calibrate.
+**Projected buttons:** Scan wound, Outline, Pressure, Guide, Log turn, Freeze, Calibrate.
 
 ## Repository layout
 
@@ -40,7 +41,8 @@ derma --no-projector                             # monitor window only
 derma/                  the package
   app.py                bedside app: camera, projector, posture, wounds, touch
   vision.py             MediaPipe pose, person segmentation, hand tracking
-  patient/              posture.py (posture, pressure zones, repositioning, tilt, movement), body.py (outline)
+  patient/              posture.py (posture, pressure zones, repositioning, tilt, movement),
+                        guidance.py (correct lying positions), body.py (outline)
   projection/           calibration.py (camera to projector), touch.py (buttons), overlay.py (drawing)
   wounds/               detect.py (YOLO, findings, tracking), llm.py (Gemma / Gemini),
                         prompts.py, assess.py (size, tissue, PUSH), history.py (healing trend)
@@ -52,6 +54,7 @@ docs/                   hardware setup, clinical logic, evaluation, architecture
 
 ## Documentation
 
+- [Running it on a Mac](docs/RUN_ON_MAC.md)
 - [Hardware setup and calibration](docs/HARDWARE_SETUP.md)
 - [Clinical logic](docs/CLINICAL_LOGIC.md): posture rules, pressure zones, off-loading, PUSH, tissue colours
 - [Evaluation on 2000+ images](docs/EVALUATION.md)

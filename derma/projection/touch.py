@@ -96,6 +96,9 @@ class TouchController:
                 cv2.rectangle(canvas, (x, y + h - 8), (x + int(w * p), y + h), (0, 220, 255), -1)
             scale = h / 70
             (tw, th), _ = cv2.getTextSize(b.label, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+            if tw > w * 0.9:  # shrink long labels to fit the button
+                scale *= w * 0.9 / tw
+                (tw, th), _ = cv2.getTextSize(b.label, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
             cv2.putText(canvas, b.label, (x + (w - tw) // 2, y + (h + th) // 2),
                         cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 2)
         for c in self.cursors():

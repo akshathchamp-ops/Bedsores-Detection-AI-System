@@ -12,9 +12,12 @@ What it does each frame
 - on request, finds, types and outlines a wound (bedsore stage, or surgical / diabetic / venous /
   arterial / burn / laceration / abrasion / skin tear), measures it (size, tissue mix, periwound
   redness, PUSH score) and tracks its healing trend per body site
+- projects a guide for the correct lying position (30 deg side tilt, heels floated, head of bed
+  30 deg or lower, ...) and checks tilt, head-of-bed angle and trunk twist automatically
 
 Keys (monitor window): q quit | c calibrate projector | s scan wound | o outline | z zones
-                       t log a manual turn | f freeze projection | m manual 4-click calibration
+                       g position guide | t log a manual turn | f freeze projection
+                       m manual 4-click calibration
 
 Research prototype. Not clinically validated. Not for diagnosis or treatment decisions.
 """
@@ -33,6 +36,7 @@ import numpy as np
 
 from derma.wounds.assess import assess
 from derma.patient.body import OutlineExtractor
+from derma.patient.guidance import check_position, trunk_twist
 from derma.wounds.history import WoundHistory
 from derma.projection.overlay import Scene, draw_monitor, draw_projector
 from derma.patient.posture import (BodyGeometry, MovementTracker, PostureSmoother, RepositionMonitor,
@@ -214,9 +218,10 @@ def main():
     log = SessionLog()
     history = WoundHistory(Path(log.path).parent / "wound_history.json")
     buttons = side_panel(*proj_size, [("scan", "Scan wound"), ("outline", "Outline"), ("zones", "Pressure"),
-                                      ("turn", "Log turn"), ("freeze", "Freeze"), ("calib", "Calibrate")])
+                                      ("guide", "Guide"), ("turn", "Log turn"), ("freeze", "Freeze"),
+                                      ("calib", "Calibrate")])
     for b in buttons:
-        b.toggled = b.key in ("outline", "zones")
+        b.toggled = b.key in ("outline", "zones", "guide")
     touch = TouchController(buttons)
 
     if not args.headless:
@@ -287,6 +292,7 @@ def main():
                 log.write("wound_scan", f"{wound.label} type={wound.wound_type} site={site} "
                           f"conf={wound.confidence:.2f} push={assessment.get('push', {}).get('total', '')}")
         warnings = posture_warnings(posture, geom, monitor, still)
+        checks = check_position(posture, geom, trunk_twist(res.landmarks, fw / fh))
 
         # Hands -> projector-space touch
         tips = []
@@ -312,7 +318,8 @@ def main():
 
         scene = Scene((fh, fw), res.landmarks, outline, posture, reading.confidence, zones, wound,
                       wound_zone, assessment, trend, geom, still, warnings, worker.presence, worker.status,
-                      show["outline"], show["zones"], flash=int(now * 2) % 2 == 0)
+                      show["outline"], show["zones"], flash=int(now * 2) % 2 == 0,
+                      checks=checks, show_guide=show["guide"])
         view = draw_monitor(frame, scene, monitor)
         if show["freeze"] and frozen is not None:
             canvas = frozen.copy()
@@ -337,8 +344,9 @@ def main():
             worker.scan_requested = True
         elif key == ord("t"):
             monitor.log_manual_turn(posture)
-        elif key in (ord("o"), ord("z"), ord("f")):
-            b = next(b for b in buttons if b.key == {"o": "outline", "z": "zones", "f": "freeze"}[chr(key)])
+        elif key in (ord("o"), ord("z"), ord("f"), ord("g")):
+            names = {"o": "outline", "z": "zones", "f": "freeze", "g": "guide"}
+            b = next(b for b in buttons if b.key == names[chr(key)])
             b.toggled = not b.toggled
         elif key == ord("c") and use_projector:
             calib = calibrate_auto(cap, proj_size, args.calibration) or calib

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0
+- Correct lying position guide: projected steps for each position (or the next one when a turn is due), with automatic checks of side tilt (about 30°), head-of-bed angle and trunk twist. Guide button and `g` key.
+- Long button labels shrink to fit; long guide lines wrap.
+- Mac setup guide (docs/RUN_ON_MAC.md).
+
 ## 2.1.0
 - Reorganised into a package: `derma/patient`, `derma/projection`, `derma/wounds`, `derma/evaluation`. Old scripts moved to `examples/`.
 - `pyproject.toml` with the `derma` and `derma-eval` commands; Makefile; docs folder.

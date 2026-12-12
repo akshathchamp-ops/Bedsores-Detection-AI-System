@@ -33,6 +33,27 @@ The label must win 60% of the last 30 frames before it changes. A change of post
 - **Head of bed:** estimated from how much the trunk shortens against the thighs. Warns above 30° because of shear on the sacrum.
 - **Immobility:** warns after 30 min with no movement larger than 4% of torso length.
 
+## Correct lying positions (projected guide)
+
+The Guide button (key `g`) projects the steps for the current position, or for the target position when a turn is due. Code: `derma/patient/guidance.py`.
+
+| Position | Steps |
+|---|---|
+| On the back | head of bed 30° or lower; heels floated with a pillow under the calves; knees bent 5–10°; shoulders and hips in line, arms supported; nothing under the sacrum, no creased sheets |
+| On the side | tilt about 30° with a wedge or pillow behind the back, not a full 90° (weight off the hip bone); pillow between knees and ankles; lower leg straight, upper leg bent slightly forward; lower shoulder eased forward, ear not folded |
+| On the front | only if tolerated and allowed; face turned and cushioned, checked often; pillow under the shins so the toes hang free; check knees, chest and pelvis |
+| Sitting | limit time with the head raised; raise the knee section to stop sliding; feet supported, heels floated; check sacrum and sitting bones |
+
+Automatic checks (what the overhead camera can measure):
+
+| Check | Good | Flagged |
+|---|---|---|
+| Side tilt (side-lying only) | 20–40° | under 20° "add a wedge"; 40–60° "a bit far"; over 60° "too far" |
+| Head of bed | 30° or lower | over 30° |
+| Trunk twist, shoulder line vs hip line (back, front, sitting) | 20° or less | over 20° "line up shoulders and hips" |
+
+Everything else in the steps (heels, pillows, sheets) can't be seen reliably from above and is shown as a reminder to check by hand.
+
 ## Wound types
 
 Gemma is asked for one of: pressure injury, surgical wound, diabetic foot ulcer, venous leg ulcer, arterial ulcer, burn, laceration, abrasion, skin tear, other open wound. It also reports the stage (pressure injuries only), whether the skin is open, and exudate (none, light, moderate, heavy). A wound found over a pressure zone is added to the off-loading list.

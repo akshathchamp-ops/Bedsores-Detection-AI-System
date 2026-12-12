@@ -8,7 +8,8 @@ import cv2
 import numpy as np
 
 from ..wounds.assess import TISSUE_BGR
-from ..patient.posture import LEFT, RIGHT, RepositionMonitor, risk_color
+from ..patient.guidance import guide_for
+from ..patient.posture import LEFT, RIGHT, UNKNOWN, RepositionMonitor, risk_color
 from .calibration import Calibration
 from ..wounds.detect import COLORS, WoundFinding, draw_outline
 
@@ -39,6 +40,8 @@ class Scene:
     show_outline: bool = True
     show_zones: bool = True
     flash: bool = False
+    checks: list = field(default_factory=list)     # guidance.Check results for the current position
+    show_guide: bool = True
 
 
 def _panel(img, lines, origin=(10, 10), scale=0.6, color=(255, 255, 255)):
@@ -129,6 +132,7 @@ def draw_monitor(frame: np.ndarray, s: Scene, mon: RepositionMonitor) -> np.ndar
         lines.append((s.presence, (0, 255, 0)))
     lines += wound_lines(s)
     lines += [(f"! {wmsg}", WARN) for wmsg in s.warnings]
+    lines += [(("[ok] " if c.ok else "[!!] ") + c.text, (80, 200, 80) if c.ok else (0, 170, 255)) for c in s.checks]
     if s.status:
         lines.append((s.status, (200, 200, 200)))
     _panel(view, lines)
@@ -177,6 +181,47 @@ def draw_projector(s: Scene, mon: RepositionMonitor, calib: Calibration) -> np.n
         cv2.rectangle(canvas, (0, 0), (pw, th + 30), (0, 0, 180), -1)
         cv2.putText(canvas, msg, ((pw - tw) // 2, th + 15), FONT, scale, (255, 255, 255), 3)
 
+    if s.show_guide:
+        draw_guide(canvas, s, mon)
+
     info = f"{s.posture} | {mon.minutes_in_posture:.0f} min | turn in {max(0, mon.minutes_until_turn):.0f} min"
     cv2.putText(canvas, info, (20, ph - 20), FONT, pw / 2400, (180, 180, 180), 2)
     return canvas
+
+
+def draw_guide(canvas: np.ndarray, s: Scene, mon: RepositionMonitor) -> None:
+    """Projected panel on the left edge: how to position the patient correctly.
+
+    Shows the target posture when a turn is due (or a wound is loaded), else the current one.
+    """
+    turning = mon.turn_due or bool(mon.loaded_wounds)
+    target = mon.suggest_next() if turning else s.posture
+    steps = guide_for(target)
+    if target == UNKNOWN or not steps:
+        return
+    ph, pw = canvas.shape[:2]
+    scale = pw / 2600
+    lh = int(46 * scale / 0.75)
+    title = ("Turn to: " if turning else "Correct position: ") + (suggestion_text(mon) if turning else target)
+    lines = [(title, (0, 220, 255))] + [("- " + t, (230, 230, 230)) for t in steps]
+    lines += [(("OK  " if c.ok else "FIX ") + c.text, (80, 200, 80) if c.ok else (0, 170, 255))
+              for c in (s.checks if not turning else [])]
+    width = int(pw * 0.30)
+    wrapped = []
+    for text, color in lines:
+        indent = "  " if text.startswith("- ") else ""
+        words, cur = text.split(" "), ""
+        for wd in words:
+            trial = f"{cur} {wd}" if cur else wd
+            if cur and cv2.getTextSize(trial, FONT, scale, 2)[0][0] > width - 20:
+                wrapped.append((cur, color))
+                cur = indent + wd
+            else:
+                cur = trial
+        wrapped.append((cur, color))
+    x, y = int(pw * 0.01), int(ph * 0.12)
+    bottom = y + lh * len(wrapped) + lh // 2
+    cv2.rectangle(canvas, (x, y), (x + width, bottom), (35, 35, 35), -1)
+    cv2.rectangle(canvas, (x, y), (x + width, bottom), (0, 220, 255), 2)
+    for i, (text, color) in enumerate(wrapped):
+        cv2.putText(canvas, text, (x + 10, y + lh * (i + 1)), FONT, scale, color, 2)
