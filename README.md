@@ -1,4 +1,4 @@
-# Bedsores Detection AI System (Derma)
+# Bedsores Detection And Wound Detection AI System (Derma)
 
 A bedside assistant for **bedsores (pressure injuries) and open wounds**, built for a **camera + projector** rig.
 
