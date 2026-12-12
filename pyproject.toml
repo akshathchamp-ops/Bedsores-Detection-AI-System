@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "derma"
+version = "2.1.0"
+description = "Camera + projector assistant for bedsores (pressure injuries) and open wounds. Research prototype."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mediapipe>=0.10.20",
+    "opencv-python>=4.9",
+    "numpy>=1.26",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+yolo = ["ultralytics>=8.3", "huggingface_hub>=0.23", "pillow>=10"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+derma = "derma.app:main"
+derma-eval = "derma.evaluation.evaluate:main"
+
+[tool.setuptools.packages.find]
+include = ["derma*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

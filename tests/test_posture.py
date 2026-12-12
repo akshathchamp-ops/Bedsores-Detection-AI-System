@@ -1,7 +1,7 @@
 import numpy as np
 from conftest import body
 
-from derma.posture import (LEFT, PRONE, RIGHT, SITTING, SUPINE, UNKNOWN, PostureSmoother,
+from derma.patient.posture import (LEFT, PRONE, RIGHT, SITTING, SUPINE, UNKNOWN, PostureSmoother,
                            RepositionMonitor, classify_posture, nearest_zone, pressure_zones)
 
 

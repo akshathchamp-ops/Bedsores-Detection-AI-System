@@ -1,3 +1,8 @@
+"""Earlier live demo: YOLO presence + Gemma outline with GrabCut and tracking. Press q to quit."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # run from a checkout without installing
 import threading
 import time
 
@@ -6,8 +11,8 @@ import numpy as np
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
 
-from derma.wound import draw_outline, refine, track
-from segment_local import ask_local
+from derma.wounds.detect import draw_outline, refine, track
+from derma.wounds.llm import ask_ollama as ask_local
 
 REPO = "MrCzaro/Pressure_sore_classifier_YOLO"
 FONT = cv2.FONT_HERSHEY_SIMPLEX

@@ -106,7 +106,7 @@ def push_score(length_cm: float, width_cm: float, exudate: str, comp: dict[str, 
 
 def assess(bgr: np.ndarray, poly, px_per_cm: float | None = None, exudate: str = "none") -> dict:
     """All measurements for one wound outline."""
-    from .wound import wound_metrics
+    from .detect import wound_metrics
     out = wound_metrics(poly, px_per_cm)
     out["tissue"] = tissue_composition(bgr, poly)
     out["erythema_index"] = erythema_index(bgr, poly)

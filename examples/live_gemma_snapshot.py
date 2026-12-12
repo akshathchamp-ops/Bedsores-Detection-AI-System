@@ -1,10 +1,16 @@
+"""Earlier live demo: YOLO presence; press S to outline a snapshot with Gemma, q to quit."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # run from a checkout without installing
 import threading
 
 import cv2
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
 
-from segment_local import ask_local, draw
+from derma.wounds.detect import draw_result as draw
+from derma.wounds.llm import ask_ollama as ask_local
 
 REPO = "MrCzaro/Pressure_sore_classifier_YOLO"
 binary = YOLO(hf_hub_download(REPO, "yolo/Binary_YOLOv11s.pt"))

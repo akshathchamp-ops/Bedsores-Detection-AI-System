@@ -4,13 +4,13 @@ import cv2
 import numpy as np
 from conftest import body
 
-from derma.assess import (erythema_index, push_area_score, push_score, push_tissue_score,
+from derma.wounds.assess import (erythema_index, push_area_score, push_score, push_tissue_score,
                           tissue_composition)
-from derma.history import WEEK_S, WoundHistory
-from derma.posture import (LEFT, PRONE, RIGHT, SITTING, SUPINE, BodyGeometry, MovementTracker,
+from derma.wounds.history import WEEK_S, WoundHistory
+from derma.patient.posture import (LEFT, PRONE, RIGHT, SITTING, SUPINE, BodyGeometry, MovementTracker,
                            RepositionMonitor, nearest_zone, posture_warnings)
-from derma.wound import WoundFinding, parse_finding
-from evaluate import parse_wound_type
+from derma.wounds.detect import WoundFinding, parse_finding
+from derma.evaluation.evaluate import parse_wound_type
 
 SKIN = (150, 170, 215)       # BGR light skin
 RED = (40, 40, 200)          # granulation

@@ -1,13 +1,13 @@
 import numpy as np
 
 from conftest import body
-from derma import metrics
-from derma.overlay import Scene, draw_monitor, draw_projector
-from derma.posture import SUPINE, RepositionMonitor, pressure_zones
-from derma.projector import Calibration
-from derma.assess import assess
-from derma.wound import WoundFinding, is_negative_label, wound_metrics
-from evaluate import parse_posture, parse_stage, parse_wound_type
+from derma.evaluation import metrics
+from derma.projection.overlay import Scene, draw_monitor, draw_projector
+from derma.patient.posture import SUPINE, RepositionMonitor, pressure_zones
+from derma.projection.calibration import Calibration
+from derma.wounds.assess import assess
+from derma.wounds.detect import WoundFinding, is_negative_label, wound_metrics
+from derma.evaluation.evaluate import parse_posture, parse_stage, parse_wound_type
 
 
 def test_binary_report_counts():

@@ -31,15 +31,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from derma.assess import assess
-from derma.body import OutlineExtractor
-from derma.history import WoundHistory
-from derma.overlay import Scene, draw_monitor, draw_projector
-from derma.posture import (BodyGeometry, MovementTracker, PostureSmoother, RepositionMonitor,
+from derma.wounds.assess import assess
+from derma.patient.body import OutlineExtractor
+from derma.wounds.history import WoundHistory
+from derma.projection.overlay import Scene, draw_monitor, draw_projector
+from derma.patient.posture import (BodyGeometry, MovementTracker, PostureSmoother, RepositionMonitor,
                            classify_posture, nearest_zone, posture_warnings, pressure_zones)
-from derma.projector import Calibration, make_chessboard, solve_homography
-from derma.touch import TouchController, fingertip_and_pinch, side_panel
-from derma.wound import BINARY_WEIGHTS, refine, track
+from derma.projection.calibration import Calibration, make_chessboard, solve_homography
+from derma.projection.touch import TouchController, fingertip_and_pinch, side_panel
+from derma.wounds.detect import BINARY_WEIGHTS, refine, track
 
 MONITOR, PROJECTOR = "Derma monitor", "Derma projector"
 
@@ -91,7 +91,7 @@ class WoundWorker:
 
     def _presence_loop(self):
         try:
-            from derma.wound import YoloEnsemble
+            from derma.wounds.detect import YoloEnsemble
             model = YoloEnsemble(BINARY_WEIGHTS, tta=False)
         except Exception as e:
             self.presence = f"YOLO unavailable: {str(e)[:50]}"
@@ -106,7 +106,7 @@ class WoundWorker:
             time.sleep(0.2)
 
     def _scan_loop(self):
-        from derma.wound import gemma_outline
+        from derma.wounds.detect import gemma_outline
         while self.running:
             if not self.scan_requested:
                 time.sleep(0.05)

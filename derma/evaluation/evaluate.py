@@ -14,10 +14,10 @@ Wound-type task (Gemma, open wounds): sub-folders named by type, e.g. pressure_i
 Posture task: sub-folders supine/ prone/ left/ right/ sitting/ of photos of a person in bed.
 
 Examples
-    python evaluate.py wound --data data/ --all-weights
-    python evaluate.py wound --data data/ --masks masks/ --outline     # also scores Gemma outlines
-    python evaluate.py wound-type --data wounds/
-    python evaluate.py posture --data posture_data/
+    derma-eval wound --data data/ --all-weights
+    derma-eval wound --data data/ --masks masks/ --outline     # also scores Gemma outlines
+    derma-eval wound-type --data wounds/
+    derma-eval posture --data posture_data/
 
 Writes reports/<task>_<timestamp>.json, .md and a per-image predictions .csv.
 """
@@ -36,10 +36,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from derma import metrics
-from derma.posture import LEFT, POSTURES, PRONE, RIGHT, SITTING, SUPINE, UNKNOWN, classify_posture
-from derma.prompts import WOUND_TYPES
-from derma.wound import is_negative_label
+from derma.evaluation import metrics
+from derma.patient.posture import LEFT, POSTURES, PRONE, RIGHT, SITTING, SUPINE, UNKNOWN, classify_posture
+from derma.wounds.prompts import WOUND_TYPES
+from derma.wounds.detect import is_negative_label
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 STAGES = ["Stage I", "Stage II", "Stage III", "Stage IV", "Unstageable", "DTI"]
@@ -124,7 +124,7 @@ def fmt(v):
 
 
 def eval_wound(args, items):
-    from derma.wound import ALL_BINARY, ALL_STAGE, BINARY_WEIGHTS, STAGE_WEIGHTS, YoloEnsemble
+    from derma.wounds.detect import ALL_BINARY, ALL_STAGE, BINARY_WEIGHTS, STAGE_WEIGHTS, YoloEnsemble
     binary = YoloEnsemble(ALL_BINARY if args.all_weights else BINARY_WEIGHTS, tta=not args.no_tta)
     stager = YoloEnsemble(ALL_STAGE if args.all_weights else STAGE_WEIGHTS, tta=not args.no_tta)
     rows, ious, dices = [], [], []
@@ -139,7 +139,7 @@ def eval_wound(args, items):
                "true_stage": it["stage"] or "", "pred_stage": parse_stage(st_name) or st_name,
                "stage_conf": round(st_conf, 4)}
         if args.outline and it["mask"] is not None:
-            from derma.wound import gemma_outline, refine
+            from derma.wounds.detect import gemma_outline, refine
             gt = cv2.imread(str(it["mask"]), cv2.IMREAD_GRAYSCALE)
             pred = np.zeros(img.shape[:2], np.uint8)
             try:
@@ -179,7 +179,7 @@ def eval_wound(args, items):
 
 
 def eval_wound_type(args):
-    from segment_local import ask_local
+    from derma.wounds.llm import ask_ollama as ask_local
     items = [(p, parse_wound_type(f)) for p, f in list_folder(Path(args.data))]
     items = [(p, t) for p, t in items if t][: args.limit or None]
     rows = []

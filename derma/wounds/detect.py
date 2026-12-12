@@ -112,8 +112,8 @@ def parse_finding(res: dict, shape, min_area: float = 2000) -> WoundFinding | No
 
 def gemma_outline(bgr: np.ndarray, min_area: float = 2000) -> WoundFinding | None:
     """Ask the local Gemma model to find, type and outline a wound."""
-    from segment_local import ask_local
-    return parse_finding(ask_local(bgr), bgr.shape, min_area)
+    from .llm import ask_ollama
+    return parse_finding(ask_ollama(bgr), bgr.shape, min_area)
 
 
 def track(prev_gray, gray, poly):
@@ -217,3 +217,13 @@ def wound_metrics(poly: np.ndarray, px_per_cm: float | None = None) -> dict:
         out.update(area_cm2=area / px_per_cm ** 2, length_cm=out["length_px"] / px_per_cm,
                    width_cm=out["width_px"] / px_per_cm)
     return out
+
+
+def draw_result(img: np.ndarray, result: dict) -> np.ndarray:
+    """Draw a raw model answer (normalised polygon JSON) on an image; used by the examples."""
+    f = parse_finding(result, img.shape, min_area=0)
+    if f is None:
+        cv2.putText(img, "No wound detected", (10, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+        return img
+    draw_outline(img, f.poly, f.label, f.confidence)
+    return img

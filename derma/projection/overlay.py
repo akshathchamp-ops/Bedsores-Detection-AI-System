@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .assess import TISSUE_BGR
-from .posture import LEFT, RIGHT, RepositionMonitor, risk_color
-from .projector import Calibration
-from .wound import COLORS, WoundFinding, draw_outline
+from ..wounds.assess import TISSUE_BGR
+from ..patient.posture import LEFT, RIGHT, RepositionMonitor, risk_color
+from .calibration import Calibration
+from ..wounds.detect import COLORS, WoundFinding, draw_outline
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 SKELETON = [(11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 24),

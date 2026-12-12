@@ -8,5 +8,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install opencv-python-headless numpy pytest
+      - run: pip install opencv-python-headless numpy requests pytest
       - run: pytest -q

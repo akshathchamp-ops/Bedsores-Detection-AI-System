@@ -1,16 +1,22 @@
-"""Derma: pressure-injury (bedsore) assistant for a camera + projector bedside rig.
+"""Derma: bedsore (pressure injury) and open-wound assistant for a camera + projector bedside rig.
 
-Modules
--------
-posture    patient posture from pose landmarks, pressure zones, repositioning timer
-body       person outline from a segmentation mask
-projector  camera -> projector calibration (homography) and projector rendering helpers
-touch      turns a tracked fingertip into touch-screen style clicks on projected buttons
-vision     MediaPipe pose / segmentation / hand tracking wrappers
-wound      YOLO ensemble classification, Gemma outline, GrabCut refinement, tracking
-metrics    evaluation metrics (sensitivity, specificity, AUC, kappa, IoU, bootstrap CIs)
+Layout
+------
+app.py                bedside app (python -m derma, or the `derma` command)
+vision.py             MediaPipe pose + person segmentation + hand tracking
+patient/posture.py    posture, pressure zones, repositioning, wound off-loading, tilt, movement
+patient/body.py       person outline from the segmentation mask
+projection/calibration.py  camera -> projector homography (chessboard or 4 clicks)
+projection/touch.py   fingertip dwell / pinch -> projected touch buttons
+projection/overlay.py drawing for the monitor and the projector
+wounds/detect.py      YOLO bedsore ensemble, wound findings, GrabCut refine, tracking
+wounds/llm.py         Gemma (Ollama) and Gemini clients
+wounds/prompts.py     wound prompt, wound types, stages
+wounds/assess.py      size, tissue mix, periwound redness, PUSH score
+wounds/history.py     per-site healing trend
+evaluation/           metrics and the `derma-eval` command
 
 Research prototype. Not clinically validated. Not for diagnosis.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

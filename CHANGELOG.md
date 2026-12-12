@@ -1,0 +1,15 @@
+# Changelog
+
+## 2.1.0
+- Reorganised into a package: `derma/patient`, `derma/projection`, `derma/wounds`, `derma/evaluation`. Old scripts moved to `examples/`.
+- `pyproject.toml` with the `derma` and `derma-eval` commands; Makefile; docs folder.
+- Gemma and Gemini clients moved into `derma/wounds/llm.py` and raise `ModelError` instead of exiting.
+
+## 2.0.0
+- Bedside app with camera + projector: posture, body outline projection, pressure zones, repositioning timer, projected touch buttons.
+- Open-wound detection and typing, wound assessment (tissue, redness, PUSH), healing history.
+- Bedsore-focused posture checks: wound off-loading, side tilt, head-of-bed angle, immobility.
+- Evaluation of bedsores, wound types and posture on 2000+ images; unit tests and CI.
+
+## 1.0.0
+- YOLO bedsore classifier demos and Gemma / Gemini single-image outlines.

@@ -1,3 +1,4 @@
+"""Earlier live demo: YOLO bedsore presence and stage on the camera view. Press q to quit."""
 import cv2
 from ultralytics import YOLO
 from huggingface_hub import hf_hub_download

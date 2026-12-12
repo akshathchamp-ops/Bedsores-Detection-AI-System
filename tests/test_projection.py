@@ -2,9 +2,9 @@ import cv2
 import numpy as np
 import pytest
 
-from derma.body import OutlineExtractor, mask_to_outline
-from derma.projector import Calibration, make_chessboard, solve_homography
-from derma.touch import Button, TouchController, fingertip_and_pinch, side_panel
+from derma.patient.body import OutlineExtractor, mask_to_outline
+from derma.projection.calibration import Calibration, make_chessboard, solve_homography
+from derma.projection.touch import Button, TouchController, fingertip_and_pinch, side_panel
 
 PROJ = (1280, 720)
 CAM = (960, 720)
