@@ -19,4 +19,4 @@ evaluation/           metrics and the `derma-eval` command
 Research prototype. Not clinically validated. Not for diagnosis.
 """
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"

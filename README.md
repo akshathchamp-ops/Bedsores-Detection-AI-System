@@ -19,9 +19,12 @@ A bedside assistant for **bedsores (pressure injuries) and open wounds**, built 
 python3 -m venv venv && source venv/bin/activate
 pip install -e ".[yolo,dev]"      # or: make install
 ollama pull gemma4:e4b            # only for wound outlines and typing
-pytest -q                         # 49 tests, no camera needed
-derma                             # start the bedside app (same as: python -m derma)
+pytest -q                         # 52 tests, no camera needed
+derma-ui                          # live camera in the browser, no projector needed
+derma                             # bedside app with projector (same as: python -m derma)
 ```
+
+`derma-ui` opens http://127.0.0.1:8765: the live feed with the body outline, skeleton, pressure points and wound outline drawn on top, plus position, alerts, checks, wound and pressure load panels. `derma-ui --no-wound` runs without Ollama or the YOLO models. `derma-ui --demo` shows a simulated patient without a camera (`--demo empty` and `--demo error` show those states).
 
 Common options:
 

@@ -138,6 +138,21 @@ def test_body_geometry_tilt_and_head_of_bed():
     assert g.update(raised)["head_of_bed_deg"] > 30
 
 
+def test_tilt_reference_learns_only_from_flat_frames():
+    g = BodyGeometry()
+    side = body(sh_half=0.12 * np.cos(np.radians(70)))
+    for _ in range(200):
+        out = g.update(side, posture=RIGHT)   # long time on the side must not become "flat"
+    assert out["tilt_deg"] > 55
+
+
+def test_sacral_wound_named_sacrum_when_side_lying():
+    lm = body(sh_half=0.03)
+    mid_hip = ((lm[23, 0] + lm[24, 0]) / 2, (lm[23, 1] + lm[24, 1]) / 2)
+    assert nearest_zone(mid_hip, lm, posture=RIGHT) == "sacrum"
+    assert nearest_zone((lm[24, 0], lm[24, 1]), lm, posture=RIGHT) == "greater trochanter R"
+
+
 def test_movement_tracker(clock):
     mt = MovementTracker(clock=clock)
     lm = body()

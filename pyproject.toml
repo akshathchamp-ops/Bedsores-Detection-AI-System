@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "derma"
-version = "2.2.0"
+version = "2.3.0"
 description = "Camera + projector assistant for bedsores (pressure injuries) and open wounds. Research prototype."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,9 +22,13 @@ dev = ["pytest>=8"]
 [project.scripts]
 derma = "derma.app:main"
 derma-eval = "derma.evaluation.evaluate:main"
+derma-ui = "derma.ui.server:main"
 
 [tool.setuptools.packages.find]
 include = ["derma*"]
+
+[tool.setuptools.package-data]
+"derma.ui" = ["static/*", "static/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

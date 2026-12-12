@@ -60,3 +60,24 @@ def test_projected_guide_shows_target_posture(clock):
     clock.t += 11 * 60                                  # turn due -> guide shows the next posture
     s.show_guide = True
     assert mon.turn_due and draw_projector(s, mon, calib)[100:400, 10:380].any()
+
+
+def test_engine_logs_each_alert_once(tmp_path, clock):
+    from derma.engine import Engine
+    from derma.vision import PoseResult
+
+    class Pose:
+        def __call__(self, frame, ts=None):
+            return PoseResult(body(sh_half=0.02), None)
+
+    eng = Engine(Pose(), log_dir=tmp_path, clock=clock)
+    eng.movement.last_move = clock.t - 40 * 60          # "No movement" alert active
+    frame = np.zeros((90, 160, 3), np.uint8)
+    for _ in range(30):
+        clock.t += 1
+        eng.step(frame)
+    alerts = [e for e in eng.log.recent if e["kind"] == "alert"]
+    assert len(alerts) == 2, alerts          # tilt + no movement, each once despite tilt wobble
+    clock.t += 601
+    eng.step(frame)
+    assert len([e for e in eng.log.recent if e["kind"] == "alert"]) == 4   # 10-minute reminders

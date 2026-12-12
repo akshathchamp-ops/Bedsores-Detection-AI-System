@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0
+- `derma-ui`: browser monitor for testing with a live camera and no projector. Live feed with outline, skeleton, pressure points and wound overlay; panels for position, alerts, checks, wound assessment and healing trend, pressure load, session settings and events. `--demo` mode with normal, empty and error states.
+- Shared `Engine` used by both the projector app and the browser UI.
+- Each alert is logged once, with a reminder every 10 minutes.
+- Side tilt reference is learned only while flat on the back or front.
+- A wound at the sacrum is named "sacrum" when lying on the side.
+
 ## 2.2.0
 - Correct lying position guide: projected steps for each position (or the next one when a turn is due), with automatic checks of side tilt (about 30°), head-of-bed angle and trunk twist. Guide button and `g` key.
 - Long button labels shrink to fit; long guide lines wrap.

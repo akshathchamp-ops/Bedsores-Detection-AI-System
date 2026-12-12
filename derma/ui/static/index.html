@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Derma - Bedside</title>
+<link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/JetBrainsMono-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>Derma</b><span>Bedside monitor</span></div>
+  <div class="status">
+    <span class="chip" id="chip-cam"><i class="dot"></i><span>Starting camera</span></span>
+    <span class="chip mono" id="chip-fps">-- fps</span>
+    <span class="chip" id="chip-cls"><i class="dot"></i><span>Classifier</span></span>
+    <span class="chip" id="chip-scan"><i class="dot"></i><span>Gemma idle</span></span>
+  </div>
+  <div class="actions">
+    <button class="btn" id="btn-pause" title="Pause the feed">Pause <kbd>Space</kbd></button>
+    <button class="btn" id="btn-turn" title="Record that the patient was repositioned">Log turn <kbd>T</kbd></button>
+    <button class="btn primary" id="btn-scan" title="Find and outline a wound in the current frame">Scan wound <kbd>S</kbd></button>
+  </div>
+</header>
+
+<main class="grid">
+  <section class="stage">
+    <div class="toolbar">
+      <label class="tog"><input type="checkbox" id="l-outline" checked> Outline <kbd>O</kbd></label>
+      <label class="tog"><input type="checkbox" id="l-skeleton" checked> Skeleton <kbd>K</kbd></label>
+      <label class="tog"><input type="checkbox" id="l-zones" checked> Pressure points <kbd>Z</kbd></label>
+      <label class="tog"><input type="checkbox" id="l-wound" checked> Wound <kbd>W</kbd></label>
+      <label class="tog"><input type="checkbox" id="l-labels"> Labels <kbd>L</kbd></label>
+      <span class="sep"></span>
+      <label class="tog"><input type="checkbox" id="l-mirror"> Mirror <kbd>M</kbd></label>
+      <span class="right mono faint" id="frame-meta"></span>
+    </div>
+    <div class="viewport" id="viewport">
+      <img id="video" alt="">
+      <canvas id="overlay"></canvas>
+      <div class="vp-tag" id="vp-tag" hidden><span id="vp-posture"></span><span class="mono" id="vp-conf"></span></div>
+      <div class="vp-msg" id="vp-msg"><b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span></div>
+    </div>
+    <div class="metrics" id="metrics"></div>
+    <div class="panel events">
+      <div class="panel-h">Events <span class="meta" id="events-meta"></span></div>
+      <div class="scroll"><table id="events"></table></div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="panel">
+      <div class="panel-h">Position <span class="meta" id="pos-meta"></span></div>
+      <div class="panel-b" id="pos"></div>
+    </div>
+    <div class="panel" id="alerts-panel">
+      <div class="panel-h">Alerts <span class="meta" id="alerts-meta"></span></div>
+      <div class="panel-b" id="alerts"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h">Position checks <span class="meta" id="checks-meta"></span></div>
+      <div class="panel-b" id="checks"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h">Wound <span class="meta" id="wound-meta"></span></div>
+      <div class="panel-b" id="wound"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h">Pressure load <span class="meta">minutes bearing weight</span></div>
+      <div class="panel-b" id="zones"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h">Session</div>
+      <div class="panel-b">
+        <div class="field"><label for="in-turn">Turn interval</label>
+          <div class="row"><input class="input mono" id="in-turn" type="number" min="5" max="480" step="5"><span class="muted">min</span></div></div>
+        <div class="field"><label for="in-scale">Scale</label>
+          <div class="row"><input class="input mono" id="in-scale" type="number" min="1" step="0.1" placeholder="not set"><span class="muted">px/cm</span></div></div>
+        <div class="field"><label>Wound sites</label><div class="sites" id="sites"></div></div>
+        <div class="field"><span></span>
+          <div class="row"><select class="input" id="in-site"></select><button class="btn small" id="btn-site">Add</button></div></div>
+      </div>
+    </div>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

@@ -170,12 +170,18 @@ def pressure_zones(lm: np.ndarray | None, posture: str) -> list[tuple[str, tuple
     return out
 
 
-def nearest_zone(point, lm: np.ndarray | None, max_dist: float = 0.15) -> str | None:
-    """Name the body zone nearest a normalized point (e.g. a wound centre)."""
+def nearest_zone(point, lm: np.ndarray | None, max_dist: float = 0.15, posture: str | None = None) -> str | None:
+    """Name the body zone nearest a normalized point (e.g. a wound centre).
+
+    With a posture, only that posture's zones plus the back-lying (supine) anatomy are
+    considered, so a sacral wound is not labelled with a front-only zone such as the
+    iliac crest. Several zones share the hip landmark; the supine names win ties.
+    """
     if lm is None:
         return None
     best, best_d = None, max_dist
-    for posture in POSTURES:
+    search = POSTURES if posture is None or posture not in ZONES else (SUPINE, posture)
+    for posture in search:
         for name, (x, y) in pressure_zones(lm, posture):
             d = float(np.hypot(point[0] - x, point[1] - y))
             if d < best_d:
@@ -295,7 +301,9 @@ class BodyGeometry:
         self.sh_hist: deque[float] = deque([flat_shoulder_ratio], maxlen=history)
         self.tt_hist: deque[float] = deque([flat_trunk_thigh], maxlen=history)
 
-    def update(self, lm: np.ndarray | None, aspect: float = 1.0) -> dict:
+    def update(self, lm: np.ndarray | None, aspect: float = 1.0, posture: str | None = None) -> dict:
+        """With a posture, the flat-lying references only learn from flat positions
+        (shoulder width from supine/prone, trunk length from anything but sitting)."""
         if lm is None:
             return {}
         lm = np.asarray(lm, np.float64)
@@ -307,14 +315,16 @@ class BodyGeometry:
             return {}
         out = {}
         ratio = np.linalg.norm(_pt(lm, L_SH, aspect) - _pt(lm, R_SH, aspect)) / torso
-        self.sh_hist.append(ratio)
+        if posture is None or posture in (SUPINE, PRONE):
+            self.sh_hist.append(ratio)
         ref = float(np.percentile(self.sh_hist, 95))
         out["tilt_deg"] = float(np.degrees(np.arccos(np.clip(ratio / ref, 0, 1))))
         if min(lm[[L_KNEE, R_KNEE], 3]) >= VIS:
             thigh = np.linalg.norm(mid_hip - _mid(lm, L_KNEE, R_KNEE, aspect))
             if thigh > 1e-6:
                 tt = torso / thigh
-                self.tt_hist.append(tt)
+                if posture is None or posture in (SUPINE, PRONE, LEFT, RIGHT):
+                    self.tt_hist.append(tt)
                 ref_tt = float(np.percentile(self.tt_hist, 95))
                 out["head_of_bed_deg"] = float(np.degrees(np.arccos(np.clip(tt / ref_tt, 0, 1))))
         return out

@@ -38,6 +38,19 @@ Everything else (posture, outline, guide, touch, timer) works without it. To ski
 
 ## 4. Try it with just the webcam
 
+In the browser (recommended):
+
+```bash
+derma-ui                # opens http://127.0.0.1:8765
+derma-ui --no-wound     # if Ollama is not installed
+derma-ui --camera 1     # another camera
+derma-ui --demo         # simulated patient, no camera
+```
+
+Keys in the page: `S` scan wound, `T` log turn, `Space` pause, `O` outline, `K` skeleton, `Z` pressure points, `W` wound, `L` labels, `M` mirror. Stop with `Ctrl+C` in Terminal.
+
+Or the OpenCV window:
+
 ```bash
 derma --no-projector
 ```
