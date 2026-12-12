@@ -1,17 +1,22 @@
-"""Evaluate the wound and posture models on a labelled image set (2000+ images recommended).
+"""Evaluate the bedsore, open-wound and posture models on labelled images (2000+ recommended).
 
-Wound task: folder layout (sub-folder name = label), any depth below it:
+Wound task (bedsore classifier): folder layout (sub-folder name = label), any depth below it:
     data/
       not_pressure_sore/  *.jpg     <- negatives: folder name contains not/no_/normal/healthy/intact
       stage_1/ stage_2/ stage_3/ stage_4/ unstageable/ dti/   <- positives (stage parsed from name)
+      surgical/ diabetic_foot_ulcer/ venous/ burn/ ...        <- other open wounds: hard negatives
   or a CSV with columns: path,label[,stage][,mask]  (label 1 = pressure injury, 0 = none)
   Optional --masks DIR holds binary wound masks named like the image (any extension) for outline IoU/Dice.
+
+Wound-type task (Gemma, open wounds): sub-folders named by type, e.g. pressure_injury/ surgical/
+  diabetic_foot_ulcer/ venous_leg_ulcer/ arterial_ulcer/ burn/ laceration/ abrasion/ skin_tear/ normal/
 
 Posture task: sub-folders supine/ prone/ left/ right/ sitting/ of photos of a person in bed.
 
 Examples
     python evaluate.py wound --data data/ --all-weights
     python evaluate.py wound --data data/ --masks masks/ --outline     # also scores Gemma outlines
+    python evaluate.py wound-type --data wounds/
     python evaluate.py posture --data posture_data/
 
 Writes reports/<task>_<timestamp>.json, .md and a per-image predictions .csv.
@@ -33,6 +38,7 @@ import numpy as np
 
 from derma import metrics
 from derma.posture import LEFT, POSTURES, PRONE, RIGHT, SITTING, SUPINE, UNKNOWN, classify_posture
+from derma.prompts import WOUND_TYPES
 from derma.wound import is_negative_label
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
@@ -50,6 +56,25 @@ def parse_stage(name: str) -> str | None:
         return None
     v = m.group(1)
     return "Stage " + {"1": "I", "2": "II", "3": "III", "4": "IV"}.get(v, v.upper())
+
+
+TYPE_KEYS = [("pressure", "pressure injury"), ("bedsore", "pressure injury"), ("decubit", "pressure injury"),
+             ("stage", "pressure injury"), ("dti", "pressure injury"), ("unstag", "pressure injury"),
+             ("surg", "surgical wound"), ("incision", "surgical wound"), ("diabet", "diabetic foot ulcer"),
+             ("dfu", "diabetic foot ulcer"), ("foot", "diabetic foot ulcer"), ("venous", "venous leg ulcer"),
+             ("arterial", "arterial ulcer"), ("burn", "burn"), ("lacer", "laceration"),
+             ("abras", "abrasion"), ("tear", "skin tear")]
+
+
+def parse_wound_type(name: str) -> str | None:
+    """Folder name -> wound type; 'none' for healthy skin; None if unrecognised."""
+    n = name.lower()
+    if is_negative_label(n):
+        return "none"
+    for key, label in TYPE_KEYS:
+        if key in n:
+            return label
+    return "other open wound" if "wound" in n or "ulcer" in n else None
 
 
 def parse_posture(name: str) -> str | None:
@@ -80,8 +105,12 @@ def wound_items(args) -> list[dict]:
                               "mask": Path(row["mask"]) if row.get("mask") else None})
     else:
         for p, folder in list_folder(Path(args.data)):
-            neg = is_negative_label(folder)
-            items.append({"path": p, "label": 0 if neg else 1, "stage": None if neg else parse_stage(folder),
+            wtype = parse_wound_type(folder)
+            stage = parse_stage(folder)
+            positive = stage is not None or wtype == "pressure injury"
+            if wtype is None and stage is None:
+                positive = not is_negative_label(folder)  # unknown folder name: assume bedsore
+            items.append({"path": p, "label": int(positive), "stage": stage if positive else None,
                           "mask": None})
     if args.masks:
         masks = {m.stem: m for m in Path(args.masks).rglob("*") if m.suffix.lower() in IMAGE_EXT}
@@ -116,7 +145,7 @@ def eval_wound(args, items):
             try:
                 res = gemma_outline(img, min_area=0)
                 if res:
-                    cv2.fillPoly(pred, [refine(img, res[0]).astype(np.int32)], 255)
+                    cv2.fillPoly(pred, [refine(img, res.poly).astype(np.int32)], 255)
             except (Exception, SystemExit) as e:
                 print(f"outline failed for {it['path']}: {e}")
             gt = cv2.resize(gt, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
@@ -147,6 +176,31 @@ def eval_wound(args, items):
         report["outline"] = {"n": len(ious), "mean_iou": float(np.mean(ious)), "mean_dice": float(np.mean(dices)),
                              "iou_95ci": metrics.bootstrap_ci(np.mean, np.array(ious), n_boot=args.bootstrap)}
     return rows, report
+
+
+def eval_wound_type(args):
+    from segment_local import ask_local
+    items = [(p, parse_wound_type(f)) for p, f in list_folder(Path(args.data))]
+    items = [(p, t) for p, t in items if t][: args.limit or None]
+    rows = []
+    for k, (p, truth) in enumerate(items, 1):
+        img = cv2.imread(str(p))
+        if img is None:
+            continue
+        try:
+            res = ask_local(img)
+            pred = res.get("wound_type", "unknown") if res.get("present") else "none"
+        except (Exception, SystemExit) as e:
+            print(f"Gemma failed on {p}: {e}")
+            pred = "error"
+        rows.append({"path": str(p), "true": truth, "pred": pred})
+        if k % 25 == 0 or k == len(items):
+            print(f"{k}/{len(items)} images")
+    labels = ["none"] + WOUND_TYPES
+    rep = metrics.multiclass_report([r["true"] for r in rows], [r["pred"] for r in rows], labels)
+    y = [int(r["true"] != "none") for r in rows]
+    s = [int(r["pred"] not in ("none", "error", "unknown")) for r in rows]
+    return rows, {"wound_type": rep, "any_wound@detect": metrics.binary_report(y, s, 0.5)}
 
 
 def eval_posture(args):
@@ -186,7 +240,12 @@ def write_markdown(path: Path, task: str, meta: dict, report: dict):
         L += [f"- AUC 95% CI: {fmt(report['auc_95ci'][0])} - {fmt(report['auc_95ci'][1])}",
               f"- Sensitivity 95% CI: {fmt(report['sensitivity_95ci@0.5'][0])} - {fmt(report['sensitivity_95ci@0.5'][1])}",
               f"- Specificity 95% CI: {fmt(report['specificity_95ci@0.5'][0])} - {fmt(report['specificity_95ci@0.5'][1])}", ""]
-    for key in ("stage", "posture"):
+    for key in ("any_wound@detect",):
+        if key in report:
+            b = report[key]
+            L += ["## Any wound detected", "", f"- sensitivity {fmt(b['sensitivity'])}, specificity "
+                  f"{fmt(b['specificity'])}, accuracy {fmt(b['accuracy'])}", ""]
+    for key in ("stage", "wound_type", "posture"):
         if key in report:
             m = report[key]
             L += [f"## {key.title()}", "", f"- Accuracy: {fmt(m['accuracy'])}  Macro recall: {fmt(m['macro_recall'])}"
@@ -205,7 +264,7 @@ def write_markdown(path: Path, task: str, meta: dict, report: dict):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("task", choices=["wound", "posture"])
+    p.add_argument("task", choices=["wound", "wound-type", "posture"])
     p.add_argument("--data", help="dataset folder")
     p.add_argument("--csv", help="wound CSV instead of folders")
     p.add_argument("--masks", help="folder of ground-truth wound masks")
@@ -228,6 +287,8 @@ def main():
             sys.exit("No labelled images found. See the folder layout in --help.")
         print(f"{len(items)} images ({sum(i['label'] for i in items)} positive)")
         rows, report = eval_wound(args, items)
+    elif args.task == "wound-type":
+        rows, report = eval_wound_type(args)
     else:
         rows, report = eval_posture(args)
 

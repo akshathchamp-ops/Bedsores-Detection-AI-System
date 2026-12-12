@@ -132,9 +132,9 @@ class PostureSmoother:
 # Weight-bearing bony prominences per posture (NPIAP / EPUAP guidance).
 # Each zone: (name, landmark indices averaged, optional (index, weight) blend).
 
-def _lateral(down_ear, sh, elb, hip, knee, ank):
-    return [("ear", [down_ear]), ("shoulder", [sh]), ("elbow", [elb]),
-            ("greater trochanter (hip)", [hip]), ("knee", [knee]), ("lateral malleolus (ankle)", [ank])]
+def _lateral(side, ear, sh, elb, hip, knee, ank):
+    return [(f"ear {side}", [ear]), (f"shoulder {side}", [sh]), (f"elbow {side}", [elb]),
+            (f"greater trochanter {side}", [hip]), (f"knee {side}", [knee]), (f"ankle {side}", [ank])]
 
 
 ZONES = {
@@ -144,9 +144,9 @@ ZONES = {
     PRONE: [("forehead / face", [NOSE]), ("chest", [L_SH, R_SH], (L_HIP, 0.25)),
             ("iliac crest L", [L_HIP]), ("iliac crest R", [R_HIP]),
             ("knee L", [L_KNEE]), ("knee R", [R_KNEE]), ("toes L", [L_TOE]), ("toes R", [R_TOE])],
-    LEFT: _lateral(L_EAR, L_SH, L_ELB, L_HIP, L_KNEE, L_ANK),
-    RIGHT: _lateral(R_EAR, R_SH, R_ELB, R_HIP, R_KNEE, R_ANK),
-    SITTING: [("sacrum / coccyx", [L_HIP, R_HIP]), ("ischial tuberosity L", [L_HIP]),
+    LEFT: _lateral("L", L_EAR, L_SH, L_ELB, L_HIP, L_KNEE, L_ANK),
+    RIGHT: _lateral("R", R_EAR, R_SH, R_ELB, R_HIP, R_KNEE, R_ANK),
+    SITTING: [("sacrum", [L_HIP, R_HIP]), ("ischial tuberosity L", [L_HIP]),
               ("ischial tuberosity R", [R_HIP]), ("scapula L", [L_SH]), ("scapula R", [R_SH]),
               ("heel L", [L_HEEL]), ("heel R", [R_HEEL])],
 }
@@ -205,6 +205,7 @@ class RepositionMonitor:
         self.events: list[dict] = []
         self._pending: tuple[str, float] | None = None
         self._last = clock()
+        self.wound_zones: set[str] = set()  # zones with an existing pressure injury / wound
 
     def update(self, posture: str) -> None:
         now = self.clock()
@@ -247,12 +248,23 @@ class RepositionMonitor:
         return self.posture != UNKNOWN and self.minutes_until_turn <= 0
 
     def risk(self, zone: str) -> float:
-        return self.loads.get(zone, 0.0) / self.interval
+        """Load relative to the turn interval; a zone that already has a wound counts double."""
+        r = self.loads.get(zone, 0.0) / self.interval
+        return r * 2.0 if zone in self.wound_zones else r
+
+    @property
+    def loaded_wounds(self) -> list[str]:
+        """Existing wounds the patient is lying on right now (should be off-loaded)."""
+        return sorted(self.wound_zones & {z[0] for z in ZONES.get(self.posture, [])})
 
     def suggest_next(self) -> str:
-        """Suggest the posture whose zones carry the least accumulated load."""
-        options = [p for p in (SUPINE, LEFT, RIGHT) if p != self.posture]
-        return min(options, key=lambda p: sum(self.loads.get(z[0], 0.0) for z in ZONES[p]))
+        """Next posture: never one that loads an existing wound; then least accumulated load."""
+        options = [p for p in (SUPINE, LEFT, RIGHT, PRONE) if p != self.posture]
+        safe = [p for p in options if not self.wound_zones & {z[0] for z in ZONES[p]}]
+        if safe:
+            options = safe
+        # prone is a last resort (poorly tolerated, face/chest load)
+        return min(options, key=lambda p: (p == PRONE, sum(self.loads.get(z[0], 0.0) for z in ZONES[p])))
 
 
 def risk_color(risk: float) -> tuple[int, int, int]:
@@ -262,3 +274,95 @@ def risk_color(risk: float) -> tuple[int, int, int]:
     if risk < 1.0:
         return (0, 170, 255)
     return (40, 40, 255)
+
+
+# --- bedsore-specific geometry --------------------------------------------
+
+class BodyGeometry:
+    """Estimates side-tilt and head-of-bed elevation from an overhead camera.
+
+    Viewed from above, a body tilted by angle t shows shoulders narrowed by cos(t),
+    and a trunk raised by angle e appears shortened by cos(e). The flat-lying
+    reference ratios are learned as a high percentile of what has been seen,
+    starting from typical adult proportions.
+
+    Guidance this supports (NPIAP/EPUAP 2019):
+      - side-lying at about 30 degrees tilt, not 90 (which loads the trochanter)
+      - head of bed at or below 30 degrees unless contraindicated (shear on the sacrum)
+    """
+
+    def __init__(self, flat_shoulder_ratio: float = 0.85, flat_trunk_thigh: float = 1.25, history: int = 900):
+        self.sh_hist: deque[float] = deque([flat_shoulder_ratio], maxlen=history)
+        self.tt_hist: deque[float] = deque([flat_trunk_thigh], maxlen=history)
+
+    def update(self, lm: np.ndarray | None, aspect: float = 1.0) -> dict:
+        if lm is None:
+            return {}
+        lm = np.asarray(lm, np.float64)
+        if min(lm[[L_SH, R_SH, L_HIP, R_HIP], 3]) < VIS:
+            return {}
+        mid_sh, mid_hip = _mid(lm, L_SH, R_SH, aspect), _mid(lm, L_HIP, R_HIP, aspect)
+        torso = np.linalg.norm(mid_sh - mid_hip)
+        if torso < 1e-6:
+            return {}
+        out = {}
+        ratio = np.linalg.norm(_pt(lm, L_SH, aspect) - _pt(lm, R_SH, aspect)) / torso
+        self.sh_hist.append(ratio)
+        ref = float(np.percentile(self.sh_hist, 95))
+        out["tilt_deg"] = float(np.degrees(np.arccos(np.clip(ratio / ref, 0, 1))))
+        if min(lm[[L_KNEE, R_KNEE], 3]) >= VIS:
+            thigh = np.linalg.norm(mid_hip - _mid(lm, L_KNEE, R_KNEE, aspect))
+            if thigh > 1e-6:
+                tt = torso / thigh
+                self.tt_hist.append(tt)
+                ref_tt = float(np.percentile(self.tt_hist, 95))
+                out["head_of_bed_deg"] = float(np.degrees(np.arccos(np.clip(tt / ref_tt, 0, 1))))
+        return out
+
+
+def posture_warnings(posture: str, geom: dict, mon: "RepositionMonitor | None" = None,
+                     still_min: float | None = None) -> list[str]:
+    """Bedsore-prevention warnings for the current position."""
+    w = []
+    if posture in (LEFT, RIGHT) and geom.get("tilt_deg", 0) > 60:
+        w.append(f"Side tilt ~{geom['tilt_deg']:.0f} deg: use a 30 deg tilt to spare the trochanter")
+    if geom.get("head_of_bed_deg", 0) > 30 or posture == SITTING:
+        w.append("Head of bed above 30 deg: shear on sacrum - lower if allowed")
+    if mon is not None:
+        for z in mon.loaded_wounds:
+            w.append(f"Lying on existing wound at {z} - off-load now")
+        if mon.turn_due:
+            w.append(f"Turn overdue: reposition to {mon.suggest_next()}")
+    if still_min is not None and still_min >= 30:
+        w.append(f"No movement for {still_min:.0f} min")
+    return w
+
+
+class MovementTracker:
+    """Minutes since the patient last moved noticeably (immobility is a major bedsore risk)."""
+
+    def __init__(self, threshold: float = 0.04, clock=time.time):
+        self.threshold = threshold  # mean landmark shift, in torso lengths
+        self.clock = clock
+        self.prev: np.ndarray | None = None
+        self.last_move = clock()
+        self.moves = 0
+
+    def update(self, lm: np.ndarray | None) -> float:
+        if lm is not None:
+            lm = np.asarray(lm, np.float64)
+            vis = lm[:, 3] >= VIS
+            torso = np.linalg.norm(lm[[L_SH, R_SH], :2].mean(0) - lm[[L_HIP, R_HIP], :2].mean(0))
+            if self.prev is not None and torso > 1e-6:
+                both = vis & (self.prev[:, 3] >= VIS)
+                if both.sum() >= 6:
+                    shift = np.linalg.norm(lm[both, :2] - self.prev[both, :2], axis=1).mean() / torso
+                    if shift >= self.threshold:
+                        self.last_move = self.clock()
+                        self.moves += 1
+            self.prev = lm
+        return self.minutes_still
+
+    @property
+    def minutes_still(self) -> float:
+        return (self.clock() - self.last_move) / 60.0

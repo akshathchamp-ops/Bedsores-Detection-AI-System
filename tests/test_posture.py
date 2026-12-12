@@ -61,7 +61,7 @@ def test_pressure_zones_per_posture():
     sacrum = dict(pressure_zones(body(), SUPINE))["sacrum"]
     assert abs(sacrum[0] - 0.5) < 1e-6 and abs(sacrum[1] - 0.55) < 1e-6
     lat = [n for n, _ in pressure_zones(body(sh_half=0.03), RIGHT)]
-    assert "greater trochanter (hip)" in lat
+    assert "greater trochanter R" in lat
     assert pressure_zones(body(), UNKNOWN) == []
 
 

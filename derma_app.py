@@ -1,13 +1,17 @@
-"""Derma bedside app: camera + projector pressure-injury assistant.
+"""Derma bedside app: camera + projector assistant for bedsores (pressure injuries) and open wounds.
 
 What it does each frame
 - tracks the patient's pose, classifies posture (supine / prone / left / right lateral / sitting)
+- estimates side tilt and head-of-bed angle, and how long the patient has not moved
 - outlines the patient's body and projects that outline back onto them
 - marks the weight-bearing pressure zones for the current posture, coloured by accumulated load
-- times how long the patient has held the posture and flashes a reposition alert when a turn is due
+- remembers where existing wounds are, warns if the patient lies on one, and never suggests
+  a turn onto it; flashes a reposition alert when a turn is due
 - watches the clinician's hands so the projection works like a touch screen
   (hold a fingertip on a projected button, or pinch over it)
-- on request, finds and outlines a wound (YOLO ensemble + Gemma + GrabCut) and names the body zone
+- on request, finds, types and outlines a wound (bedsore stage, or surgical / diabetic / venous /
+  arterial / burn / laceration / abrasion / skin tear), measures it (size, tissue mix, periwound
+  redness, PUSH score) and tracks its healing trend per body site
 
 Keys (monitor window): q quit | c calibrate projector | s scan wound | o outline | z zones
                        t log a manual turn | f freeze projection | m manual 4-click calibration
@@ -27,13 +31,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from derma.assess import assess
 from derma.body import OutlineExtractor
+from derma.history import WoundHistory
 from derma.overlay import Scene, draw_monitor, draw_projector
-from derma.posture import (PostureSmoother, RepositionMonitor, classify_posture, nearest_zone,
-                           pressure_zones)
+from derma.posture import (BodyGeometry, MovementTracker, PostureSmoother, RepositionMonitor,
+                           classify_posture, nearest_zone, posture_warnings, pressure_zones)
 from derma.projector import Calibration, make_chessboard, solve_homography
 from derma.touch import TouchController, fingertip_and_pinch, side_panel
-from derma.wound import BINARY_WEIGHTS, refine, track, wound_metrics
+from derma.wound import BINARY_WEIGHTS, refine, track
 
 MONITOR, PROJECTOR = "Derma monitor", "Derma projector"
 
@@ -48,6 +54,8 @@ def parse_args():
     p.add_argument("--calibrate", action="store_true", help="run projector calibration at start")
     p.add_argument("--turn-minutes", type=float, default=120.0, help="repositioning interval")
     p.add_argument("--px-per-cm", type=float, default=None, help="scale for wound size in cm")
+    p.add_argument("--wound-site", action="append", default=[],
+                   help="known existing wound site to keep off-loaded, e.g. sacrum or 'heel L' (repeatable)")
     p.add_argument("--pose-model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
     p.add_argument("--no-wound", action="store_true", help="skip YOLO / Gemma wound models")
     p.add_argument("--no-hands", action="store_true", help="disable hand touch control")
@@ -94,7 +102,7 @@ class WoundWorker:
                 time.sleep(0.05)
                 continue
             label, conf, _ = model.top(f)
-            self.presence = f"YOLO: {label} {conf:.2f}"
+            self.presence = f"Bedsore classifier: {label} {conf:.2f}"
             time.sleep(0.2)
 
     def _scan_loop(self):
@@ -112,7 +120,7 @@ class WoundWorker:
                 res = gemma_outline(f)
                 with self.lock:
                     self.result = res if res else False
-                self.status = f"Wound: {res[1]}" if res else "No wound found"
+                self.status = f"Found: {res.label}" if res else "No wound found"
             except (Exception, SystemExit) as e:
                 self.status = f"Gemma error: {str(e)[:60]}"
 
@@ -199,8 +207,12 @@ def main():
     worker = WoundWorker(not args.no_wound)
     smoother = PostureSmoother()
     monitor = RepositionMonitor(args.turn_minutes)
+    monitor.wound_zones.update(args.wound_site)
+    geometry = BodyGeometry()
+    movement = MovementTracker()
     outliner = OutlineExtractor()
     log = SessionLog()
+    history = WoundHistory(Path(log.path).parent / "wound_history.json")
     buttons = side_panel(*proj_size, [("scan", "Scan wound"), ("outline", "Outline"), ("zones", "Pressure"),
                                       ("turn", "Log turn"), ("freeze", "Freeze"), ("calib", "Calibrate")])
     for b in buttons:
@@ -218,7 +230,7 @@ def main():
     if calib is None and use_projector:
         calib = calibrate_auto(cap, proj_size, args.calibration)
 
-    wound, wound_size, prev_gray = None, None, None
+    wound, assessment, trend, prev_gray = None, None, None, None
     frozen = None
     n_events, n, t_start = 0, 0, time.time()
     view = canvas = None
@@ -240,29 +252,41 @@ def main():
         reading = classify_posture(res.landmarks, fw / fh)
         posture = smoother.update(reading.label)
         monitor.update(posture)
+        geom = geometry.update(res.landmarks, fw / fh)
+        still = movement.update(res.landmarks)
         outline = outliner.update(res.mask)
         zones = pressure_zones(res.landmarks, posture)
 
         # Wound: new result from the worker, else track the last outline
         with worker.lock:
             pending, worker.result = worker.result, None
+        new_scan = False
         if pending is False:
-            wound = None
+            wound, assessment, trend = None, None, None
         elif pending is not None:
-            poly = refine(frame, pending[0])
-            wound = (poly, pending[1], pending[2])
-            log.write("wound_scan", f"{pending[1]} conf={pending[2]:.2f}")
+            wound = pending.moved(refine(frame, pending.poly))
+            new_scan = True
         elif wound is not None and prev_gray is not None:
-            poly = track(prev_gray, gray, wound[0])
+            poly = track(prev_gray, gray, wound.poly)
             if n % 15 == 0:
                 poly = refine(frame, poly)
-            wound = (poly, wound[1], wound[2])
+            wound = wound.moved(poly)
         prev_gray = gray
         wound_zone = None
         if wound is not None:
-            c = wound[0].mean(axis=0)
+            c = wound.poly.mean(axis=0)
             wound_zone = nearest_zone((c[0] / fw, c[1] / fh), res.landmarks)
-            wound_size = wound_metrics(wound[0], args.px_per_cm)
+            if new_scan or n % 15 == 0:
+                assessment = assess(frame, wound.poly, args.px_per_cm, wound.exudate)
+            if new_scan:
+                site = wound_zone or "unspecified site"
+                if wound_zone and (wound.is_pressure_injury or wound.is_open):
+                    monitor.wound_zones.add(wound_zone)
+                history.add(site, wound.label, assessment)
+                trend = history.trend(site)
+                log.write("wound_scan", f"{wound.label} type={wound.wound_type} site={site} "
+                          f"conf={wound.confidence:.2f} push={assessment.get('push', {}).get('total', '')}")
+        warnings = posture_warnings(posture, geom, monitor, still)
 
         # Hands -> projector-space touch
         tips = []
@@ -287,7 +311,7 @@ def main():
         n_events = len(monitor.events)
 
         scene = Scene((fh, fw), res.landmarks, outline, posture, reading.confidence, zones, wound,
-                      wound_zone, wound_size, worker.presence, worker.status,
+                      wound_zone, assessment, trend, geom, still, warnings, worker.presence, worker.status,
                       show["outline"], show["zones"], flash=int(now * 2) % 2 == 0)
         view = draw_monitor(frame, scene, monitor)
         if show["freeze"] and frozen is not None:
@@ -296,8 +320,8 @@ def main():
             canvas = draw_projector(scene, monitor, calib)
             frozen = canvas.copy()
         touch.draw(canvas)
-        if monitor.turn_due and n % 300 == 1:
-            log.write("alert", f"turn overdue, suggest {monitor.suggest_next()}")
+        if warnings and n % 300 == 1:
+            log.write("alert", " | ".join(warnings))
 
         if args.headless:
             if args.max_frames and n >= args.max_frames:

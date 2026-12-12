@@ -5,8 +5,9 @@ from derma import metrics
 from derma.overlay import Scene, draw_monitor, draw_projector
 from derma.posture import SUPINE, RepositionMonitor, pressure_zones
 from derma.projector import Calibration
-from derma.wound import is_negative_label, wound_metrics
-from evaluate import parse_posture, parse_stage
+from derma.assess import assess
+from derma.wound import WoundFinding, is_negative_label, wound_metrics
+from evaluate import parse_posture, parse_stage, parse_wound_type
 
 
 def test_binary_report_counts():
@@ -69,10 +70,15 @@ def test_render_scene_end_to_end(clock):
     mon.posture = SUPINE
     clock.t += 130 * 60
     outline = np.array([[300, 50], [340, 50], [380, 460], [260, 460]], np.int32)
-    wound = (np.array([[310, 250], [330, 250], [330, 270], [310, 270]], np.float32), "Stage II", 0.8)
-    s = Scene((480, 640), lm, outline, SUPINE, 0.9, pressure_zones(lm, SUPINE), wound, "sacrum",
-              wound_metrics(wound[0], 20), "YOLO: pressure sore 0.91", "", flash=True)
     frame = np.full((480, 640, 3), 90, np.uint8)
+    wound = WoundFinding(np.array([[310, 250], [330, 250], [330, 270], [310, 270]], np.float32),
+                         "pressure injury", "Stage II", True, "light", 0.8)
+    mon.wound_zones.add("sacrum")
+    a = assess(frame, wound.poly, 20, wound.exudate)
+    trend = {"status": "improving", "area_change_pct_per_week": -12.0}
+    s = Scene((480, 640), lm, outline, SUPINE, 0.9, pressure_zones(lm, SUPINE), wound, "sacrum",
+              a, trend, {"tilt_deg": 5.0}, 12.0, ["Lying on existing wound at sacrum - off-load now"],
+              "Bedsore classifier: pressure sore 0.91", "", flash=True)
     view = draw_monitor(frame, s, mon)
     assert view.shape == frame.shape and not np.array_equal(view, frame)
     calib = Calibration.identity_scaled((640, 480), (1280, 720))

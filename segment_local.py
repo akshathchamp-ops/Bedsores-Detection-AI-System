@@ -7,6 +7,8 @@ import cv2
 import numpy as np
 import requests
 
+from derma.prompts import WOUND_PROMPT, label_of
+
 MODEL = "gemma4:e4b"
 API_URL = "http://localhost:11434/api/chat"
 
@@ -19,17 +21,7 @@ COLORS = {
     "Unstageable": (230, 230, 40),
 }
 
-PROMPT = """You are helping with a research prototype that outlines pressure injuries (wounds) in photos.
-Look at this image. If a pressure injury is visible, outline its edge.
-
-Return ONLY a JSON object, with no other text:
-{
-  "present": true or false,
-  "stage": "Stage I" | "Stage II" | "Stage III" | "Stage IV" | "DTI" | "Unstageable" | "unknown",
-  "confidence": a number from 0 to 1,
-  "polygon": a list of 12 to 30 [x, y] points tracing the wound edge, with x and y as fractions of image width and height (0 to 1), clockwise. Use [] if not present.
-}
-"""
+PROMPT = WOUND_PROMPT
 
 def ask_local(path):
     """path: an image file path, or a BGR numpy frame."""
@@ -65,11 +57,11 @@ def draw(img, result):
     font = cv2.FONT_HERSHEY_SIMPLEX
 
     if not result.get("present") or not result.get("polygon"):
-        cv2.putText(img, "No pressure injury detected", (10, 35), font, 0.9, (0, 255, 0), 2)
+        cv2.putText(img, "No wound detected", (10, 35), font, 0.9, (0, 255, 0), 2)
         return img
 
     pts = np.array([[int(x * w), int(y * h)] for x, y in result["polygon"]], np.int32)
-    stage = result.get("stage", "unknown")
+    stage = label_of(result)
     color = COLORS.get(stage, (0, 255, 0))
     conf = float(result.get("confidence", 0))
 

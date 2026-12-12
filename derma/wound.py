@@ -1,10 +1,19 @@
-"""Wound detection: YOLO ensemble + test-time augmentation for presence and stage,
-Gemma (via Ollama) for the outline, GrabCut refinement and optical-flow tracking."""
+"""Wound detection: bedsores (pressure injuries) and other open wounds.
+
+- YOLO ensemble + flip test-time augmentation: pressure-sore presence and stage
+- Gemma (via Ollama): wound type (pressure injury, surgical, diabetic foot ulcer, venous,
+  arterial, burn, laceration, abrasion, skin tear), stage, open/intact, exudate, outline
+- GrabCut refinement and optical-flow tracking of the outline between scans
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
+
+from .prompts import STAGES, label_of
 
 REPO = "MrCzaro/Pressure_sore_classifier_YOLO"
 BINARY_WEIGHTS = ["yolo/Binary_YOLOv11s.pt"]
@@ -15,7 +24,32 @@ ALL_STAGE = ["yolo/Multiclass_YOLOv8n.pt", "yolo/Multiclass_YOLOv8x.pt", "yolo/M
 COLORS = {
     "Stage I": (200, 200, 255), "Stage II": (160, 230, 120), "Stage III": (120, 60, 90),
     "Stage IV": (200, 90, 230), "DTI": (255, 80, 80), "Unstageable": (230, 230, 40),
+    "pressure injury": (200, 90, 230), "surgical wound": (255, 200, 0), "diabetic foot ulcer": (0, 140, 255),
+    "venous leg ulcer": (255, 120, 60), "arterial ulcer": (60, 60, 255), "burn": (0, 90, 255),
+    "laceration": (0, 200, 255), "abrasion": (120, 200, 255), "skin tear": (180, 120, 255),
+    "other open wound": (255, 255, 255),
 }
+
+
+@dataclass
+class WoundFinding:
+    poly: np.ndarray          # outline in camera pixels (N, 2) float32
+    wound_type: str = "unknown"
+    stage: str = "n/a"        # pressure injuries only
+    is_open: bool = True
+    exudate: str = "none"
+    confidence: float = 0.0
+
+    @property
+    def label(self) -> str:
+        return label_of({"stage": self.stage, "wound_type": self.wound_type})
+
+    @property
+    def is_pressure_injury(self) -> bool:
+        return self.wound_type == "pressure injury" or self.stage in STAGES
+
+    def moved(self, poly: np.ndarray) -> "WoundFinding":
+        return WoundFinding(poly, self.wound_type, self.stage, self.is_open, self.exudate, self.confidence)
 
 
 def is_negative_label(name: str) -> bool:
@@ -54,18 +88,32 @@ class YoloEnsemble:
         return float(sum(p[i] for i, n in self.names.items() if not is_negative_label(n)))
 
 
-def gemma_outline(bgr: np.ndarray, min_area: float = 2000):
-    """Ask the local Gemma model for an outline. Returns (polygon px, stage, conf) or None."""
-    from segment_local import ask_local
-    res = ask_local(bgr)
-    h, w = bgr.shape[:2]
+def parse_finding(res: dict, shape, min_area: float = 2000) -> WoundFinding | None:
+    """Turn the model's JSON answer into a WoundFinding in pixel coordinates."""
+    h, w = shape[:2]
     poly = res.get("polygon") or []
     if not res.get("present") or len(poly) < 3:
         return None
-    pts = np.array([[float(x) * w, float(y) * h] for x, y in poly], np.float32)
+    try:
+        pts = np.array([[float(x) * w, float(y) * h] for x, y in poly], np.float32)
+    except (TypeError, ValueError):
+        return None
     if cv2.contourArea(pts) < min_area:
         return None
-    return pts, res.get("stage", "unknown"), float(res.get("confidence", 0))
+    stage = res.get("stage") or "n/a"
+    wtype = res.get("wound_type") or ("pressure injury" if stage in STAGES else "unknown")
+    is_open = bool(res.get("open", stage not in ("Stage I", "DTI")))
+    try:
+        conf = float(res.get("confidence", 0))
+    except (TypeError, ValueError):
+        conf = 0.0
+    return WoundFinding(pts, wtype, stage, is_open, str(res.get("exudate") or "none"), conf)
+
+
+def gemma_outline(bgr: np.ndarray, min_area: float = 2000) -> WoundFinding | None:
+    """Ask the local Gemma model to find, type and outline a wound."""
+    from segment_local import ask_local
+    return parse_finding(ask_local(bgr), bgr.shape, min_area)
 
 
 def track(prev_gray, gray, poly):
@@ -144,6 +192,7 @@ def refine(frame, poly):
 
 
 def draw_outline(img, poly, stage, conf, font=cv2.FONT_HERSHEY_SIMPLEX):
+    """stage: any display label (stage or wound type)."""
     pts = poly.astype(np.int32)
     color = COLORS.get(stage, (255, 255, 255))
     overlay = img.copy()

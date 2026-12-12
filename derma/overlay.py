@@ -7,14 +7,16 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .posture import RepositionMonitor, risk_color
+from .assess import TISSUE_BGR
+from .posture import LEFT, RIGHT, RepositionMonitor, risk_color
 from .projector import Calibration
-from .wound import COLORS
+from .wound import COLORS, WoundFinding, draw_outline
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 SKELETON = [(11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 24),
             (23, 25), (25, 27), (24, 26), (26, 28), (27, 29), (28, 30), (29, 31), (30, 32)]
 OUTLINE_COLOR = (255, 255, 0)  # cyan in BGR
+WARN = (40, 40, 255)
 
 
 @dataclass
@@ -25,9 +27,13 @@ class Scene:
     posture: str = "unknown"
     posture_conf: float = 0.0
     zones: list = field(default_factory=list)      # [(name, (x, y) normalized)]
-    wound: tuple | None = None                     # (poly cam px, stage, conf)
+    wound: WoundFinding | None = None
     wound_zone: str | None = None
-    wound_size: dict | None = None
+    assessment: dict | None = None                 # derma.assess.assess() output
+    trend: dict | None = None                      # derma.history trend for the wound site
+    geometry: dict = field(default_factory=dict)   # tilt_deg, head_of_bed_deg
+    still_min: float = 0.0
+    warnings: list = field(default_factory=list)
     presence: str = ""
     status: str = ""
     show_outline: bool = True
@@ -36,13 +42,58 @@ class Scene:
 
 
 def _panel(img, lines, origin=(10, 10), scale=0.6, color=(255, 255, 255)):
+    if not lines:
+        return
     lh = int(28 * scale / 0.6)
-    w = max(cv2.getTextSize(t, FONT, scale, 2)[0][0] for t, *_ in lines) + 20 if lines else 0
+    w = max(cv2.getTextSize(t, FONT, scale, 2)[0][0] for t, *_ in lines) + 20
     x, y = origin
     roi = img[y:y + lh * len(lines) + 12, x:x + w]
     roi[:] = (roi * 0.35).astype(np.uint8)
     for i, (text, *c) in enumerate(lines):
         cv2.putText(img, text, (x + 10, y + lh * (i + 1)), FONT, scale, c[0] if c else color, 2)
+
+
+def suggestion_text(mon: RepositionMonitor) -> str:
+    nxt = mon.suggest_next()
+    return f"{nxt} (30 deg tilt)" if nxt in (LEFT, RIGHT) else nxt
+
+
+def tissue_bar(img, comp: dict, origin, size=(220, 16)):
+    """Horizontal stacked bar of tissue fractions."""
+    x, y = origin
+    w, h = size
+    for name, frac in comp.items():
+        dx = int(round(frac * w))
+        if dx:
+            cv2.rectangle(img, (x, y), (x + dx, y + h), TISSUE_BGR[name], -1)
+            x += dx
+    cv2.rectangle(img, origin, (origin[0] + w, y + h), (255, 255, 255), 1)
+
+
+def wound_lines(s: Scene) -> list[tuple]:
+    if s.wound is None:
+        return []
+    f = s.wound
+    where = f" at {s.wound_zone}" if s.wound_zone else ""
+    kind = "open" if f.is_open else "intact skin"
+    out = [(f"Wound: {f.label}{where} ({kind}, {f.confidence:.2f})", COLORS.get(f.label, (255, 255, 255)))]
+    if f.label != f.wound_type and f.wound_type != "unknown":
+        out.append((f"  type: {f.wound_type}",))
+    a = s.assessment or {}
+    if "area_cm2" in a:
+        out.append((f"  {a['length_cm']:.1f} x {a['width_cm']:.1f} cm, area {a['area_cm2']:.1f} cm2",))
+    if "tissue" in a:
+        t = a["tissue"]
+        out.append((f"  gran {t['granulation']:.0%} slough {t['slough']:.0%} necrotic {t['necrotic']:.0%}",))
+    if "push" in a:
+        out.append((f"  PUSH {a['push']['total']}/17, exudate {f.exudate}",))
+    if a.get("periwound_erythema"):
+        out.append(("  periwound redness - check for infection", WARN))
+    if s.trend and s.trend.get("status") != "insufficient data":
+        tr = s.trend
+        c = (80, 200, 80) if tr["status"] == "improving" else WARN
+        out.append((f"  trend: {tr['status']} ({tr['area_change_pct_per_week']:+.0f}%/wk)", c))
+    return out
 
 
 def draw_monitor(frame: np.ndarray, s: Scene, mon: RepositionMonitor) -> np.ndarray:
@@ -60,28 +111,29 @@ def draw_monitor(frame: np.ndarray, s: Scene, mon: RepositionMonitor) -> np.ndar
         for name, (x, y) in s.zones:
             c = risk_color(mon.risk(name))
             cv2.circle(view, (int(x * w), int(y * h)), 12, c, 2)
+            if name in mon.wound_zones:
+                cv2.circle(view, (int(x * w), int(y * h)), 18, WARN, 2)
             cv2.putText(view, name, (int(x * w) + 14, int(y * h) + 5), FONT, 0.4, c, 1)
     if s.wound is not None:
-        from .wound import draw_outline
-        draw_outline(view, *s.wound)
+        draw_outline(view, s.wound.poly, s.wound.label, s.wound.confidence)
 
     left = mon.minutes_until_turn
-    lines = [(f"Posture: {s.posture} ({s.posture_conf:.2f})",),
-             (f"In posture: {mon.minutes_in_posture:5.1f} min",),
+    g = s.geometry
+    geo = " ".join(f"{k} {g[v]:.0f}deg" for k, v in (("tilt", "tilt_deg"), ("HOB", "head_of_bed_deg")) if v in g)
+    lines = [(f"Posture: {s.posture} ({s.posture_conf:.2f}) {geo}",),
+             (f"In posture {mon.minutes_in_posture:5.1f} min | still {s.still_min:4.1f} min",),
              (f"Turn due in: {left:5.1f} min" if left > 0 else f"TURN OVERDUE by {-left:.1f} min",
-              (255, 255, 255) if left > 0 else (40, 40, 255)),
-             (f"Suggest next: {mon.suggest_next()}",)]
+              (255, 255, 255) if left > 0 else WARN),
+             (f"Suggest next: {suggestion_text(mon)}",)]
     if s.presence:
         lines.append((s.presence, (0, 255, 0)))
-    if s.wound is not None:
-        where = f" near {s.wound_zone}" if s.wound_zone else ""
-        lines.append((f"Wound: {s.wound[1]}{where}", COLORS.get(s.wound[1], (255, 255, 255))))
-        if s.wound_size and "area_cm2" in s.wound_size:
-            z = s.wound_size
-            lines.append((f"  {z['length_cm']:.1f} x {z['width_cm']:.1f} cm, {z['area_cm2']:.1f} cm2",))
+    lines += wound_lines(s)
+    lines += [(f"! {wmsg}", WARN) for wmsg in s.warnings]
     if s.status:
         lines.append((s.status, (200, 200, 200)))
     _panel(view, lines)
+    if s.assessment and "tissue" in s.assessment:
+        tissue_bar(view, s.assessment["tissue"], (w - 240, 20))
     cv2.putText(view, "Research prototype - not for diagnosis", (10, h - 12), FONT, 0.5, (180, 180, 180), 1)
     return view
 
@@ -107,15 +159,20 @@ def draw_projector(s: Scene, mon: RepositionMonitor, calib: Calibration) -> np.n
             cv2.circle(canvas, centre, r, c, thick)
             # filled arc shows the zone's load toward the turn interval
             cv2.ellipse(canvas, centre, (r - thick * 2, r - thick * 2), -90, 0, int(360 * min(1.0, risk)), c, -1)
+            if name in mon.wound_zones and s.flash:
+                cv2.circle(canvas, centre, int(r * 1.6), WARN, thick)
 
     if s.wound is not None:
-        poly, stage, _ = s.wound
-        pts = calib.cam_to_proj(poly).astype(np.int32)
-        cv2.polylines(canvas, [pts], True, COLORS.get(stage, (255, 255, 255)), thick * 2)
+        pts = calib.cam_to_proj(s.wound.poly).astype(np.int32)
+        cv2.polylines(canvas, [pts], True, COLORS.get(s.wound.label, (255, 255, 255)), thick * 2)
 
-    if mon.turn_due and s.flash:
-        msg = f"REPOSITION PATIENT  ->  {mon.suggest_next().upper()}"
+    urgent = mon.turn_due or mon.loaded_wounds
+    if urgent and s.flash:
+        msg = (f"OFF-LOAD WOUND ({', '.join(mon.loaded_wounds)})" if mon.loaded_wounds else "REPOSITION PATIENT")
+        msg += f"  ->  {suggestion_text(mon).upper()}"
         scale = pw / 1400
+        (tw, th), _ = cv2.getTextSize(msg, FONT, scale, 3)
+        scale = min(scale, scale * (pw - 40) / max(tw, 1))
         (tw, th), _ = cv2.getTextSize(msg, FONT, scale, 3)
         cv2.rectangle(canvas, (0, 0), (pw, th + 30), (0, 0, 180), -1)
         cv2.putText(canvas, msg, ((pw - tw) // 2, th + 15), FONT, scale, (255, 255, 255), 3)
