@@ -9,7 +9,7 @@ const POSTURE_NAMES = {
 };
 const pname = (p) => POSTURE_NAMES[p] || p;
 const nextName = (p) => (p === "left lateral" || p === "right lateral") ? `${pname(p)}, 30° tilt` : pname(p);
-const KIND = { posture: "Position", scan: "Scan", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings", animal: "Animal" };
+const KIND = { posture: "Position", scan: "Scan", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings", animal: "Animal", mat: "Mat" };
 const TISSUE = [["granulation", "#C2413B"], ["slough", "#E3B341"], ["necrotic", "#2B2B2B"], ["epithelial", "#E9A6B5"], ["other", "#CFCFC9"]];
 const SKELETON = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32]];
 const RISK = (r) => r >= 1 ? "#DC2626" : r >= 0.6 ? "#D97706" : "#16A34A";
@@ -186,6 +186,10 @@ function renderTop() {
   const anc = { ready: an.items && an.items.length ? ["live", `${an.items.length === 1 ? an.items[0].label : an.items.length + " animals"} in view`] : ["", "No animal"],
     loading: ["busy", "Animal model loading"], unavailable: ["bad", "Animal model unavailable"], off: ["", "Animal model off"] }[an.state] || ["", "Animal model"];
   chip($("chip-animal"), anc[0], anc[1], an.detail || anc[1]);
+  const mt = S.mat || {};
+  const mtc = { live: ["live", "Mat live"], simulated: ["warn", "Mat simulated"], stale: ["warn", "Mat no data"],
+    connecting: ["busy", "Mat connecting"], disconnected: ["bad", "Mat not connected"], off: ["", "Mat off"] }[mt.status] || ["", "Mat"];
+  chip($("chip-mat"), mtc[0], mtc[1], mt.detail || mt.port || mtc[1]);
   const sc = S.scan || {};
   const scn = { scanning: ["busy", `Scanning ${num(sc.elapsed, 0)} s`], error: ["bad", "Scan failed"], found: ["live", `Found ${sc.detail}`],
     none: ["warn", "Nothing found"], idle: ["", "Gemma idle"] }[sc.state] || ["", "Gemma idle"];
@@ -384,6 +388,71 @@ function renderSession() {
   if ($("in-site")._h !== html && document.activeElement !== $("in-site")) { $("in-site").innerHTML = html; $("in-site")._h = html; }
 }
 
+let matMode = localStorage.getItem("mat-mode") || "pressure";
+$("mat-mode").onclick = (e) => {
+  const b = e.target.closest("button[data-m]"); if (!b) return;
+  matMode = b.dataset.m; localStorage.setItem("mat-mode", matMode); $("mat")._h = null; renderMat();
+};
+const HEAT = [[0, [244, 243, 238]], [0.25, [252, 211, 77]], [0.5, [249, 115, 22]], [0.75, [220, 38, 38]], [1, [127, 29, 29]]];
+function heatColor(v) {
+  v = Math.max(0, Math.min(1, v));
+  for (let i = 1; i < HEAT.length; i++) {
+    if (v <= HEAT[i][0]) {
+      const [a, ca] = HEAT[i - 1], [b, cb] = HEAT[i], t = (v - a) / (b - a);
+      return ca.map((c, k) => Math.round(c + (cb[k] - c) * t));
+    }
+  }
+  return HEAT[HEAT.length - 1][1];
+}
+function renderMat() {
+  for (const b of $("mat-mode").children) b.classList.toggle("on", b.dataset.m === matMode);
+  const m = S.mat || {};
+  const el = $("mat");
+  if (!m.grid) {
+    const msg = {
+      off: "<b>Pressure mat off</b>Restart without --mat off to read the mat.",
+      connecting: `<b>Connecting to the mat</b>${esc(m.detail || "Looking for the USB serial port.")}`,
+      disconnected: `<b>Mat not connected</b>${esc(m.detail || "")} Plug the mat into a USB port; it connects by itself. To try without it, run derma-ui --mat sim.`,
+    }[m.status] || "<b>Waiting for the first frame</b>";
+    setHTML(el, `<div class="empty">${msg}</div>`);
+    return;
+  }
+  if (!el.querySelector("canvas")) {
+    el.innerHTML = `<div class="heat"><canvas id="heat"></canvas><div class="scale"><span id="heat-lo">0</span><i></i><span id="heat-hi">255</span></div></div><div class="mat-regions"><table id="mat-table"></table></div>`;
+    el._h = null;
+  }
+  const limit = (S.posture && S.posture.interval) || 120;
+  const cells = matMode === "load" ? m.load.map((r) => r.map((v) => v / limit)) : m.grid;
+  const box = el.clientHeight - 20 - 18, size = Math.max(120, Math.min(200, box));
+  const cv = $("heat"), dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(size * m.w / Math.max(m.w, m.h)), ch = Math.round(size * m.h / Math.max(m.w, m.h));
+  if (cv.width !== cw * dpr) { cv.width = cw * dpr; cv.height = ch * dpr; cv.style.width = cw + "px"; cv.style.height = ch + "px"; }
+  const off = document.createElement("canvas"); off.width = m.w; off.height = m.h;
+  const og = off.getContext("2d"), img = og.createImageData(m.w, m.h);
+  cells.forEach((row, y) => row.forEach((v, x) => { const c = heatColor(v), i = (y * m.w + x) * 4; img.data.set([c[0], c[1], c[2], 255], i); }));
+  og.putImageData(img, 0, 0);
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  g.drawImage(off, 0, 0, cw, ch);
+  const sx = cw / m.w, sy = ch / m.h;
+  g.strokeStyle = "rgba(17,17,17,.18)"; g.lineWidth = 1;
+  for (const r of m.regions) { const [x0, y0, x1, y1] = r.box; g.strokeRect(x0 * sx + .5, y0 * sy + .5, (x1 - x0) * sx - 1, (y1 - y0) * sy - 1); }
+  const worst = m.regions[0];
+  if (worst && worst.risk >= 0.75) {
+    const [x0, y0, x1, y1] = worst.box;
+    g.strokeStyle = "#111"; g.lineWidth = 2; g.setLineDash([4, 3]); g.strokeRect(x0 * sx + 1, y0 * sy + 1, (x1 - x0) * sx - 2, (y1 - y0) * sy - 2); g.setLineDash([]);
+  }
+  g.font = "500 9px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.55)"; g.fillText("HEAD", 4, 10);
+  setText($("heat-lo"), matMode === "load" ? "0 min" : "0");
+  setText($("heat-hi"), matMode === "load" ? `${Math.round(limit)} min` : "255");
+  setHTML($("mat-table"), `<tr class="faint"><td class="n">Region</td><td class="m">Peak</td><td class="m">Loaded</td><td>Risk</td></tr>` + m.regions.map((r) => `<tr>
+    <td class="n">${esc(r.name)}</td>
+    <td class="m">${Math.round(r.peak * 255)}</td>
+    <td class="m">${Math.round(r.load_min)}m</td>
+    <td class="b"><div class="bar ${riskClass(r.risk)}"><i style="width:${Math.min(100, r.risk * 100).toFixed(0)}%"></i></div></td></tr>`).join(""));
+}
+
 function renderEvents() {
   const ev = S.events || [];
   setText($("events-meta"), ev.length ? `${ev.length} most recent` : "");
@@ -394,7 +463,7 @@ function renderEvents() {
 
 function render() {
   renderTop(); renderViewport();
-  if (S.posture) { renderMetrics(); renderPosition(); renderAnimal(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderEvents(); }
+  if (S.posture) { renderMetrics(); renderPosition(); renderAnimal(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderMat(); renderEvents(); }
   draw();
 }
 

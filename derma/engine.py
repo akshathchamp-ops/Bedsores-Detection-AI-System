@@ -21,6 +21,7 @@ import numpy as np
 
 from .patient.animals import PRESSURE_POINTS, TURN_MINUTES, AnimalTracker, AnimalWorker, animal_warnings
 from .patient.body import OutlineExtractor
+from .sensors.mat import MatReader, PressureModel
 from .patient.guidance import check_position, guide_for, trunk_twist
 from .patient.posture import (UNKNOWN, ZONES, BodyGeometry, MovementTracker, PostureReading,
                               PostureSmoother, RepositionMonitor, classify_posture, nearest_zone,
@@ -155,11 +156,12 @@ class FrameState:
     animals: list = field(default_factory=list)
     animal_species: str | None = None
     animal_still_min: float = 0.0
+    mat_regions: list = field(default_factory=list)
 
 
 class Engine:
     def __init__(self, pose, worker=None, turn_minutes: float = 120.0, px_per_cm: float | None = None,
-                 wound_sites=(), log_dir: str | Path = "logs", clock=time.time, animals=None):
+                 wound_sites=(), log_dir: str | Path = "logs", clock=time.time, animals=None, mat=None):
         self.pose = pose
         self.worker = worker or WoundWorker(False)
         self.animals = animals or AnimalWorker(False)
@@ -167,6 +169,10 @@ class Engine:
         self._animal_seq = -1
         self._animal_logged: str | None = None
         self._animal_list: list = []
+        self.mat = mat or MatReader(None)
+        self.pressure = PressureModel(self.mat.w, self.mat.h)
+        self._mat_seq = -1
+        self._mat_status = self.mat.status
         self.clock = clock
         self.smoother = PostureSmoother()
         self.monitor = RepositionMonitor(turn_minutes, clock=clock)
@@ -276,6 +282,22 @@ class Engine:
 
         warnings = posture_warnings(posture, geom, self.monitor, still)
         warnings += animal_warnings(animal_species, animal_still)
+
+        seq, grid = self.mat.latest()
+        if grid is not None and seq != self._mat_seq:
+            self._mat_seq = seq
+            self.pressure.update(grid, now)
+        status = self.mat.status
+        if status != self._mat_status:
+            if status in ("live", "simulated", "disconnected"):
+                self.log.write("mat", {"live": f"Pressure mat connected on {self.mat.port}",
+                                       "simulated": "Pressure mat simulator running",
+                                       "disconnected": f"Pressure mat not connected: {self.mat.detail}"}[status], now)
+            self._mat_status = status
+        mat_regions = []
+        if status in ("live", "simulated", "stale"):
+            mat_regions = self.pressure.summary(self.monitor.interval)
+            warnings += self.pressure.warnings(self.monitor.interval)
         checks = check_position(posture, geom, trunk_twist(res.landmarks, aspect))
 
         for e in self.monitor.events[self._n_events:]:
@@ -295,12 +317,13 @@ class Engine:
 
         self.last = FrameState((fh, fw), now, res.landmarks, outline, reading, posture, geom, still, zones,
                                self.wound, wound_zone, self.assessment, self.trend, warnings, checks,
-                               self._animal_list, animal_species, animal_still)
+                               self._animal_list, animal_species, animal_still, mat_regions)
         return self.last
 
     def close(self):
         self.worker.running = False
         self.animals.running = False
+        self.mat.running = False
         if hasattr(self.pose, "close"):
             self.pose.close()
 
@@ -362,8 +385,29 @@ def state_dict(s: FrameState, eng: Engine) -> dict:
                        "poly": None if a.poly is None else [[_r(x), _r(y)] for x, y in a.poly]}
                       for a in s.animals],
         },
+        "mat": _mat_state(s, eng),
         "events": list(eng.log.recent)[-60:][::-1],
         "known_sites": sorted({z[0] for zs in ZONES.values() for z in zs}),
+    }
+
+
+def _mat_state(s: FrameState, eng: Engine) -> dict:
+    mat, pm = eng.mat, eng.pressure
+    has = mat.status in ("live", "simulated", "stale") and mat.grid is not None
+    regions = []
+    if has:
+        for r in s.mat_regions:
+            mask = next(m for n, m in pm.regions if n == r["name"])
+            ys, xs = np.nonzero(mask)
+            regions.append(dict({k: _r(v, 3) if k != "name" else v for k, v in r.items()},
+                                box=[int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]))
+    return {
+        "status": mat.status, "detail": mat.detail, "port": mat.port,
+        "w": mat.w, "h": mat.h, "threshold": pm.threshold,
+        "grid": [[round(float(v), 2) for v in row] for row in pm.grid] if has else None,
+        "load": [[round(float(v), 1) for v in row] for row in pm.load] if has else None,
+        "regions": regions,
+        "contact": _r(float((pm.grid > 0.05).mean()), 3) if has else None,
     }
 
 

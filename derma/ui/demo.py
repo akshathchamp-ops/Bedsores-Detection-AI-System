@@ -223,6 +223,10 @@ def demo_finding(lm) -> WoundFinding:
 
 def seed_session(engine, scenario: str) -> None:
     """Back-date the session so the panels show realistic history."""
+    if getattr(engine.mat, "simulate", False):
+        from ..sensors.mat import simulated_frame
+        g = simulated_frame(0.0, engine.mat.w, engine.mat.h)
+        engine.pressure.load[:] = (g >= engine.pressure.threshold) * (40 + 70 * g)   # up to ~110 min at the sacrum
     now = time.time()
     mon = engine.monitor
     if scenario == "empty":

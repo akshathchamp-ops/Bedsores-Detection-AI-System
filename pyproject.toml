@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "derma"
-version = "2.4.0"
+version = "2.5.0"
 description = "Camera + projector assistant for bedsores (pressure injuries) and open wounds. Research prototype."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,7 @@ dependencies = [
     "opencv-python>=4.9",
     "numpy>=1.26",
     "requests>=2.31",
+    "pyserial>=3.5",
 ]
 
 [project.optional-dependencies]

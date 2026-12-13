@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0
+- Pressure mat in `derma-ui`: reads the 18x18 mat over USB serial (same protocol as derma_v2: binary `0xAA 0x55` + 324 bytes + checksum, or one CSV line per frame), finds the port by itself and reconnects when plugged back in.
+- Live pressure heatmap and "time loaded" map with body regions (head, shoulder blades, sacrum, hips, thighs, calves, heels), per-region peak, minutes under pressure and risk.
+- Alerts when a region has been under pressure for most of, or longer than, the turn interval, with what to do.
+- Options: `--mat PORT|auto|sim|off`, `--mat-protocol ascii`, `--mat-size 18x18`, `--mat-flip`, `--mat-baud`.
+
 ## 2.4.0
 - Animal patients: detects and outlines dogs, cats, horses, cows, sheep, birds, elephants, bears, zebras and giraffes (YOLO11 segmentation, downloads once, about 6 MB) and names the species.
 - Animal panel with species, how long it has stayed still, a turn reminder and the pressure points to check for that species.

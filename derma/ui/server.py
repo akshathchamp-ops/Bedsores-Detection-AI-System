@@ -27,6 +27,7 @@ import numpy as np
 
 from ..engine import Engine, WoundWorker, state_dict
 from ..patient.animals import AnimalWorker
+from ..sensors.mat import MatReader
 
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -226,12 +227,30 @@ def parse_args(argv=None):
     p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
     p.add_argument("--no-wound", action="store_true", help="skip YOLO / Gemma wound models")
     p.add_argument("--no-animals", action="store_true", help="skip the animal detector")
+    p.add_argument("--mat", default="auto",
+                   help="pressure mat serial port, 'auto' to find it, 'sim' for the simulator, 'off' to disable")
+    p.add_argument("--mat-baud", type=int, default=115200)
+    p.add_argument("--mat-protocol", choices=["binary", "ascii"], default="binary")
+    p.add_argument("--mat-size", default="18x18", help="sensor columns x rows")
+    p.add_argument("--mat-flip", action="store_true", help="the mat's head end is at the last row")
     p.add_argument("--pose-model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
     p.add_argument("--turn-minutes", type=float, default=120.0)
     p.add_argument("--px-per-cm", type=float, default=None)
     p.add_argument("--wound-site", action="append", default=[])
     p.add_argument("--log-dir", default="logs")
     return p.parse_args(argv)
+
+
+def _size(text: str) -> tuple[int, int]:
+    w, h = text.lower().split("x")
+    return int(w), int(h)
+
+
+def build_mat(args) -> MatReader:
+    if args.mat == "off":
+        return MatReader(None, size=_size(args.mat_size))
+    return MatReader(None if args.mat == "sim" else args.mat, args.mat_baud, args.mat_protocol,
+                     _size(args.mat_size), simulate=args.mat == "sim", flip=args.mat_flip)
 
 
 def build_runner(args) -> Runner:
@@ -245,8 +264,9 @@ def build_runner(args) -> Runner:
             animals.state = "unavailable" if args.demo == "error" else "ready"
             if args.demo == "error":
                 animals.detail = "No module named 'ultralytics'. Install with: pip install -e \".[yolo]\""
+            mat = MatReader(None, simulate=args.demo == "normal", size=_size(args.mat_size))
             eng = Engine(DemoPose(feed), DemoWorker(feed), args.turn_minutes, args.px_per_cm or 21.5,
-                         args.wound_site, log_dir, animals=animals)
+                         args.wound_site, log_dir, animals=animals, mat=mat)
             seed_session(eng, args.demo)
             return eng
         return Runner(lambda: feed, factory, f"Demo feed ({args.demo})")
@@ -255,7 +275,7 @@ def build_runner(args) -> Runner:
         from ..vision import PoseSegmenter
         eng = Engine(PoseSegmenter(args.pose_model), WoundWorker(not args.no_wound), args.turn_minutes,
                      args.px_per_cm, args.wound_site, args.log_dir,
-                     animals=AnimalWorker(not args.no_animals))
+                     animals=AnimalWorker(not args.no_animals), mat=build_mat(args))
         eng.log.write("session", f"Session started. Camera {args.camera}, turn interval {args.turn_minutes:.0f} min")
         return eng
 

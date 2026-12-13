@@ -16,6 +16,7 @@
     <span class="chip mono" id="chip-fps">-- fps</span>
     <span class="chip" id="chip-cls"><i class="dot"></i><span>Classifier</span></span>
     <span class="chip" id="chip-animal"><i class="dot"></i><span>Animal model</span></span>
+    <span class="chip" id="chip-mat"><i class="dot"></i><span>Mat</span></span>
     <span class="chip" id="chip-scan"><i class="dot"></i><span>Gemma idle</span></span>
   </div>
   <div class="actions">
@@ -45,9 +46,15 @@
       <div class="vp-msg" id="vp-msg"><b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span></div>
     </div>
     <div class="metrics" id="metrics"></div>
-    <div class="panel events">
-      <div class="panel-h">Events <span class="meta" id="events-meta"></span></div>
-      <div class="scroll"><table id="events"></table></div>
+    <div class="bottom">
+      <div class="panel mat">
+        <div class="panel-h">Pressure mat <span class="seg" id="mat-mode"><button data-m="pressure" class="on">Pressure</button><button data-m="load">Time loaded</button></span></div>
+        <div class="mat-b" id="mat"></div>
+      </div>
+      <div class="panel events">
+        <div class="panel-h">Events <span class="meta" id="events-meta"></span></div>
+        <div class="scroll"><table id="events"></table></div>
+      </div>
     </div>
   </section>
 
