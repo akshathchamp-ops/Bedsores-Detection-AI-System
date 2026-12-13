@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.7.0
+- Simpler screen: a big video, and next to it only what matters at a glance (Call nurse, position and turn timer, alerts, pressure mat). One status at the top says "All good" or what needs doing. Display options, patient settings, measurements, system status and the log are under Settings (`O`).
+- Call nurse button: a loud siren and a spoken "Bedsore pain alert" until someone presses Stop. On a Mac the computer itself sounds it (volume to full while it runs, put back after), so it works even when the browser blocks sound. The screen flashes red on every open page. Waving an open hand at the camera also calls the nurse (can be switched off in Settings). `N` key.
+- Hand control: steadier cursor (one-euro filter), buttons pull the cursor in so you don't have to be exact, hold for 0.65 s to press, a button presses once until the hand moves off it, the same hand is followed when two are in view, pinch no longer flickers, pointing is recognised more easily.
+- Pressure mat: zero calibration takes no time (the first frame sets each sensor's zero, a patient already lying there still counts), each sensor's zero follows its unloaded average, the mat's noise is measured and filtered out, weak mats are scaled up (up to 4x), and the values are smoothed so the map doesn't flicker. Zero button to re-zero instantly with nobody on the mat. Pressure shown as None / Low / Medium / High.
+- Full screen (`P`) puts the whole app on the whole screen, not just the camera.
+
 ## 2.6.2
 - Much faster: the camera and the AI run in separate threads, so the video goes to the browser at camera speed (up to 60 fps) while the AI analyses the newest frame. The camera is asked for 60 fps (`--fps`) at 1280x720 with a one-frame buffer, so no delay builds up.
 - 55 points on the person: the 33 points the pose model tracks (face, hands and feet included) plus the middle of each bone, the spine, the neck and the top of the head, with face, hand and foot lines.

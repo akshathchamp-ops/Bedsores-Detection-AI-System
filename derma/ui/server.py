@@ -35,6 +35,7 @@ from ..engine import Engine, WoundWorker, state_dict
 from ..patient.animals import AnimalDetector, AnimalWorker
 from ..screen import QUIET, ScreenGuard, marker_bits, marker_png
 from ..sensors.mat import MatReader
+from .alarm import Alarm
 from .cameras import camera_names, list_cameras
 from .pointer import GuardSnapshot, HandPointer
 
@@ -83,6 +84,7 @@ class Runner(threading.Thread):
         self.actions: list[dict] = []
         self.fps = 0.0                          # camera frames per second
         self.ai_fps = 0.0                       # analysed frames per second
+        self.alarm = Alarm()
 
     # --- publishing -----------------------------------------------------------
     def _publish(self, jpeg, state):
@@ -106,6 +108,7 @@ class Runner(threading.Thread):
             {"state": "off", "detail": "", "enabled": False}
         state["pointer"] = p.latest() if p is not None and p.enabled else None
         state["people"] = people
+        state["nurse"] = self.alarm.state()
         state["cameras"] = {"items": self.cameras, "names": self.camera_names, "busy": self.cameras_busy,
                             "current": self.camera_id}
         return state
@@ -211,6 +214,7 @@ class Runner(threading.Thread):
         with self.frame_cond:
             self.frame_cond.notify_all()
         self.engine.close()
+        self.alarm.stop()
         if self.pointer is not None:
             self.pointer.running = False
 
@@ -322,6 +326,18 @@ class Runner(threading.Thread):
                 self.guard.enabled = bool(a.get("value", not self.guard.enabled))
                 if not self.guard.enabled:
                     self.guard.quad = None
+            elif kind == "nurse":
+                on = bool(a.get("value", not self.alarm.active))
+                if on and not self.alarm.active:
+                    self.alarm.start()
+                    eng.log.write("alert", f"Nurse called: bedsore pain alert ({a.get('source') or 'button'})")
+                elif not on and self.alarm.active:
+                    secs = time.time() - self.alarm.since
+                    self.alarm.stop()
+                    eng.log.write("alert", f"Nurse alert answered after {secs:.0f} s")
+            elif kind == "mat_zero":
+                eng.mat.calib.zero_now()
+                eng.log.write("mat", "Mat zeroed: every sensor now reads 0 with this load")
             elif kind == "hands" and self.pointer is not None:
                 self.pointer.enabled = bool(a.get("value", not self.pointer.enabled))
 

@@ -8,6 +8,10 @@ air mode:   the screen isn't in view, so the camera frame is used like a big tou
 The page does the clicking: hold a pointing finger still on a button (dwell), or pinch.
 A relaxed or open hand moves the cursor but never clicks, so standing in front of the
 screen does not press things by accident.
+
+The same hand is kept from one frame to the next (no jumping between two hands), pinch has
+hysteresis (no flicker between pinched and open), and an open hand reports its palm position so
+the page can see a wave (waving at the camera calls the nurse).
 """
 
 from __future__ import annotations
@@ -32,9 +36,27 @@ def finger_states(hand) -> dict[str, bool]:
 
 
 def is_pointing(hand) -> bool:
-    """Index finger out, at least two of the other three curled."""
+    """Index finger out, and either two of the other three curled or the index clearly the longest."""
     f = finger_states(hand)
-    return f["index"] and sum(not f[k] for k in ("middle", "ring", "pinky")) >= 2
+    if not f["index"]:
+        return False
+    if sum(not f[k] for k in ("middle", "ring", "pinky")) >= 2:
+        return True
+    hand = np.asarray(hand, np.float64)
+    w = hand[WRIST, :2]
+    reach = {k: np.linalg.norm(hand[t, :2] - w) for k, (_, t) in FINGERS.items()}
+    return all(reach["index"] > 1.15 * reach[k] for k in ("ring", "pinky")) and reach["index"] > 1.05 * reach["middle"]
+
+
+def is_open(hand) -> bool:
+    """All four fingers straight: an open palm (waving)."""
+    return all(finger_states(hand).values())
+
+
+def pinch_ratio(hand) -> float:
+    hand = np.asarray(hand, np.float64)
+    size = np.linalg.norm(hand[9, :2] - hand[WRIST, :2])
+    return float(np.linalg.norm(hand[4, :2] - hand[8, :2]) / size) if size > 1e-6 else 9.0
 
 
 class HandPointer:
@@ -54,6 +76,8 @@ class HandPointer:
         self.enabled = enabled
         self.running = True
         self.interval = interval
+        self._prev: tuple[float, float] | None = None
+        self._pinch = False
         if enabled:
             threading.Thread(target=self._loop, args=(tracker_factory,), daemon=True, name="HandPointer").start()
 
@@ -93,7 +117,10 @@ class HandPointer:
             except Exception as e:
                 self.state, self.detail = "unavailable", str(e)
                 return
-            p = pick_pointer(hands, f.shape, g)
+            p = pick_pointer(hands, f.shape, g, prev=self._prev, was_pinch=self._pinch)
+            if p is not None:
+                self._prev, self._pinch = (p["cx"], p["cy"]), p["pinch"]
+                p["t"] = round(time.time(), 3)
             with self.lock:
                 if p is not None:
                     self.pointer, self.seen_at = p, time.time()
@@ -101,8 +128,10 @@ class HandPointer:
                 time.sleep(self.interval)
 
 
-def pick_pointer(hands, shape, guard) -> dict | None:
-    """The pointing hand's fingertip, in page coordinates (touch) or camera coordinates (air)."""
+def pick_pointer(hands, shape, guard, prev=None, was_pinch: bool = False) -> dict | None:
+    """The pointing hand's fingertip, in page coordinates (touch) or camera coordinates (air).
+
+    prev: the last pointer (cx, cy), to keep following the same hand. was_pinch: pinch hysteresis."""
     if not hands:
         return None
     fh, fw = shape[:2]
@@ -110,19 +139,25 @@ def pick_pointer(hands, shape, guard) -> dict | None:
     best = None
     for hand in hands:
         tip, pinch = fingertip_and_pinch(hand)
+        if was_pinch:
+            pinch = pinch_ratio(hand) < 0.5             # stay pinched until the fingers clearly open
         pointing = is_pointing(hand)
         page = guard.to_page(tip) if screen else None
         on_screen = page is not None and -0.02 <= page[0] <= 1.02 and -0.02 <= page[1] <= 1.02
         if screen and not on_screen:
             continue                     # the screen is in view: only hands over it count
-        # prefer a pointing hand, then the one held highest
-        score = (pointing or pinch, -tip[1])
+        # the hand followed last time first, then a pointing hand, then the one held highest
+        near = prev is not None and np.hypot(tip[0] / fw - prev[0], tip[1] / fh - prev[1]) < 0.12
+        score = (near, pointing or pinch, -tip[1])
         if best is None or score > best[0]:
-            best = (score, tip, pinch, pointing, page)
+            best = (score, tip, pinch, pointing, page, hand)
     if best is None:
         return None
-    _, tip, pinch, pointing, page = best
-    cam = {"cx": round(float(tip[0] / fw), 4), "cy": round(float(tip[1] / fh), 4)}
+    _, tip, pinch, pointing, page, hand = best
+    palm = np.asarray(hand, np.float64)[[0, 5, 9, 13, 17], :2].mean(axis=0)
+    cam = {"cx": round(float(tip[0] / fw), 4), "cy": round(float(tip[1] / fh), 4),
+           "px": round(float(palm[0] / fw), 4), "py": round(float(palm[1] / fh), 4),
+           "open": bool(is_open(hand)) and not pinch}
     if page is not None:
         return {"mode": "touch", "x": round(float(np.clip(page[0], 0, 1)), 4),
                 "y": round(float(np.clip(page[1], 0, 1)), 4), "pinch": pinch, "pointing": pointing, **cam}

@@ -6,6 +6,14 @@ Protocol (same as derma_v2.py, Lunderg 18x18 mat on USB serial, 115200 baud):
   auto  : works out any of the above, or a sketch that prints one row per line, at the usual baud rates
           (AutoParser). Values may be 0..255, 0..1023 or 0..4095.
 
+Calibration (MatCalibrator) takes no time: the first frame sets each cell's zero (a cell already
+pressed hard keeps a zero of at most 25 % of full scale, so a patient lying on the mat at start-up
+still counts), each unloaded cell's zero then follows its average reading, the mat's own noise is
+measured and anything within 3x of it reads 0,
+a weak mat is scaled up to use the full range (at most 4x), and the values are smoothed so the map
+does not flicker while real changes still show within a fraction of a second.
+"Zero now" sets every cell's zero to what it reads now (use it with nobody on the mat).
+
 Every cell keeps "minutes under pressure": it rises while the cell is above the pressure threshold
 and falls (twice as fast) while it is off-loaded. Risk = minutes / turn interval, so 1.0 means the
 skin over that cell has been loaded for a full turn interval without relief.
@@ -223,6 +231,84 @@ def simulated_frame(t: float, w: int = 18, h: int = 18) -> np.ndarray:
     return g.clip(0, 1).astype(np.float32)
 
 
+class MatCalibrator:
+    """Zero, range and smoothing for raw mat frames (0..1). Instant: no calibration period."""
+
+    def __init__(self, max_offset: float = 0.25, gate: float = 0.03, tau_s: float = 0.7,
+                 drift_s: float = 30.0, max_gain: float = 4.0, range_halflife_s: float = 600.0):
+        self.max_offset, self.gate, self.tau_s = max_offset, gate, tau_s
+        self.drift_s, self.max_gain, self.halflife = drift_s, max_gain, range_halflife_s
+        self.base: np.ndarray | None = None
+        self.out: np.ndarray | None = None
+        self.prev: np.ndarray | None = None
+        self.noise: float | None = None
+        self.peak = 0.0
+        self.last_t: float | None = None
+        self.zeroed_at = 0.0
+        self.zero_next = False
+
+    def reset(self):
+        self.base = self.out = self.prev = None
+        self.noise: float | None = None
+        self.peak, self.last_t = 0.0, None
+
+    def zero_now(self):
+        """Every cell's next reading becomes its zero."""
+        self.zero_next = True
+
+    @property
+    def gain(self) -> float:
+        if self.peak < 0.1:                  # nothing much on the mat: don't magnify noise
+            return 1.0
+        return float(min(self.max_gain, max(1.0, 0.85 / self.peak)))
+
+    def __call__(self, raw: np.ndarray, now: float | None = None, zero: bool = True) -> np.ndarray:
+        now = time.time() if now is None else now
+        raw = np.asarray(raw, np.float32)
+        if self.base is None or self.base.shape != raw.shape:
+            self.reset()
+            # most cells of a mat are unloaded: their typical reading is the offset. A cell reading more
+            # than that is taken as pressed (a patient already lying down), not as a high zero.
+            cap = min(self.max_offset, float(np.median(raw)) + 0.04)
+            self.base = np.minimum(raw, cap) if zero else np.zeros_like(raw)
+            self.zeroed_at = now
+        if self.zero_next:
+            self.base, self.zero_next, self.zeroed_at, self.peak = raw.copy(), False, now, 0.0
+        dt = 0.0 if self.last_t is None else min(2.0, max(0.0, now - self.last_t))
+        self.last_t = now
+        # noise of this mat, from frame-to-frame changes (robust: the median ignores a moving patient)
+        if self.prev is not None and self.prev.shape == raw.shape and dt:
+            sigma = float(np.median(np.abs(raw - self.prev))) / 0.95    # |a-b| of two noisy readings ~ 0.95 sigma
+            self.noise = sigma if self.noise is None else 0.95 * self.noise + 0.05 * sigma
+        self.prev = raw
+        gate = max(self.gate, 3.0 * (self.noise or 0.0))
+        if zero:
+            self.base = np.where(raw < self.base - gate, raw, self.base)   # clearly lower: new zero at once
+            near = np.abs(raw - self.base) < gate                          # unloaded: follow its average
+            settle = self.drift_s if now - self.zeroed_at > 10 else 2.0    # settle fast in the first seconds
+            self.base[near] += (raw - self.base)[near] * min(1.0, dt / settle)
+        v = raw - self.base
+        span = np.maximum(1e-3, 1.0 - self.base)
+        v = np.clip((v - gate) / np.maximum(1e-3, span - gate), 0, 1)
+        # range: the strongest pressure seen lately, decaying slowly, so a weak mat still fills the scale
+        top = float(np.percentile(v, 99)) if v.size >= 20 else float(v.max(initial=0))
+        decay = 0.5 ** (dt / self.halflife) if dt else 1.0
+        self.peak = max(top, self.peak * decay)
+        v = np.clip(v * self.gain, 0, 1)
+        if self.out is None or self.out.shape != v.shape:
+            self.out = v
+        else:                                                         # steady: small changes eased, big ones fast
+            a = 1.0 - math.exp(-dt / self.tau_s) if dt else 1.0
+            a = np.clip(a + 4.0 * np.maximum(0.0, np.abs(v - self.out) - 0.06), 0, 1)   # noise is < 0.06
+            self.out = self.out + (v - self.out) * a
+        out = self.out.copy()
+        out[out < 0.01] = 0.0
+        return out
+
+    def state(self) -> dict:
+        return {"zeroed_at": self.zeroed_at, "gain": round(self.gain, 2), "noise": round(self.noise or 0.0, 4)}
+
+
 class MatReader:
     """Reads frames in a background thread and keeps the newest one.
 
@@ -246,6 +332,8 @@ class MatReader:
         self._status = "off" if (port is None and not simulate) else "connecting"
         self.detail = ""
         self.fmt = ""
+        self.calib = MatCalibrator()          # real frames
+        self.sim_calib = MatCalibrator()      # demo frames (smoothing only)
         self.running = True
         if self._status != "off":
             threading.Thread(target=self._loop, daemon=True, name="MatReader").start()
@@ -265,6 +353,8 @@ class MatReader:
     def publish(self, grid: np.ndarray, status: str = "live"):
         if self.flip:
             grid = grid[::-1, ::-1]
+        live = status == "live"
+        grid = (self.calib if live else self.sim_calib)(grid, time.time(), zero=live)
         with self.lock:
             self.grid, self.ts = grid, time.time()
             self.h, self.w = grid.shape[:2]
@@ -411,6 +501,8 @@ class PressureModel:
         self.w, self.h = w, h
         self.max_gap_s = max_gap_s      # a longer gap between frames (mat unplugged) is not counted
         self.threshold = threshold
+        self.release = threshold * 0.8   # hysteresis: a cell stays "on" until it drops below this
+        self.on = np.zeros((h, w), bool)
         self.recovery = recovery
         self.load = np.zeros((h, w), np.float32)      # minutes
         self.regions = region_table(w, h)
@@ -421,7 +513,9 @@ class PressureModel:
         dt_min = 0.0 if self.last_t is None else min(self.max_gap_s, max(0.0, now - self.last_t)) / 60
         self.last_t = now
         self.grid = grid
-        on = grid >= self.threshold
+        if self.on.shape != grid.shape:
+            self.on = np.zeros(grid.shape, bool)
+        on = self.on = np.where(self.on, grid >= self.release, grid >= self.threshold)
         self.load = np.where(on, self.load + dt_min, np.maximum(0, self.load - dt_min * self.recovery))
 
     def summary(self, limit_min: float) -> list[dict]:

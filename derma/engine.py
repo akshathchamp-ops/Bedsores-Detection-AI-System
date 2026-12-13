@@ -425,6 +425,7 @@ def _mat_state(s: FrameState, eng: Engine) -> dict:
         "load": [[round(float(v), 1) for v in row] for row in pm.load] if has else None,
         "regions": regions,
         "contact": _r(float((pm.grid > 0.05).mean()), 3) if has else None,
+        "calibration": mat.calib.state() if hasattr(mat, "calib") else None,
     }
 
 

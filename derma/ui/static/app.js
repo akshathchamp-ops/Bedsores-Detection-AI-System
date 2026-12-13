@@ -101,6 +101,13 @@ $("btn-scan").onclick = () => act("scan");
 $("btn-turn").onclick = () => act("turn");
 $("btn-pause").onclick = () => act("pause", { value: !(S && S.camera && S.camera.paused) });
 $("btn-present").onclick = () => togglePresent();
+$("btn-settings").onclick = () => setDrawer($("drawer").hidden);
+$("btn-close-settings").onclick = () => setDrawer(false);
+$("scrim").onclick = () => setDrawer(false);
+$("btn-mat-zero").onclick = () => act("mat_zero");
+$("btn-nurse").onclick = () => callNurse("button");
+$("btn-nurse-stop").onclick = () => act("nurse", { value: false });
+function setDrawer(on) { $("drawer").hidden = !on; $("scrim").hidden = !on; }
 $("btn-site").onclick = () => { const v = $("in-site").value; if (v) act("add_site", { site: v }); };
 $("in-turn").onchange = (e) => act("settings", { turn_minutes: Number(e.target.value) });
 $("in-scale").onchange = (e) => act("settings", { px_per_cm: e.target.value === "" ? null : Number(e.target.value) });
@@ -117,7 +124,7 @@ const ON_CHANGE = {
   "l-guard-on": (on) => { act("guard", { value: on }); adapt.reset(); layoutMarkers(); },
   "l-hands": (on) => act("hands", { value: on }),
 };
-for (const id of Object.values(TOGGLES)) {
+for (const id of [...Object.values(TOGGLES), "l-wave"]) {
   const el = $(id);
   const saved = localStorage.getItem(id);
   if (saved !== null) el.checked = saved === "1";
@@ -126,8 +133,10 @@ for (const id of Object.values(TOGGLES)) {
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input[type=number], input[type=text], select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k === "escape") { closeMenu(); if (document.body.classList.contains("fullview")) setFullview(false); return; }
+  if (k === "escape") { closeMenu(); setDrawer(false); return; }
   if (k === "s") act("scan");
+  else if (k === "n") callNurse("key");
+  else if (k === "o") setDrawer($("drawer").hidden);
   else if (k === "t") act("turn");
   else if (k === "p") togglePresent();
   else if (k === "c") nextCamera();
@@ -139,27 +148,20 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-/* ---------- full screen: the camera view fills the screen ---------- */
+/* ---------- full screen: the whole app fills the screen ---------- */
 const isFs = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
-function setFullview(on) {
-  document.body.classList.toggle("fullview", on);
-  document.body.classList.toggle("present", on);
-  setText($("btn-present").firstChild, on ? "Exit full screen " : "Full screen ");
-  requestAnimationFrame(layoutMarkers);
-}
 function togglePresent() {
-  const d = document, on = !d.body.classList.contains("fullview");
-  setFullview(on);
-  if (on && !isFs()) {
+  const d = document;
+  if (!isFs()) {
     const el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
     if (req) { const r = req.call(el); if (r && r.catch) r.catch(() => {}); }
-  } else if (!on && isFs()) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+  } else (d.exitFullscreen || d.webkitExitFullscreen).call(d);
 }
 function onFullscreen() {
-  if (!isFs() && document.body.classList.contains("fullview")) setFullview(false);   // Esc left full screen
+  document.body.classList.toggle("present", isFs());
+  setText($("btn-present").firstChild, isFs() ? "Exit full screen " : "Full screen ");
   requestAnimationFrame(layoutMarkers);
 }
-$("btn-exit-full").onclick = (e) => { e.stopPropagation(); if (document.body.classList.contains("fullview")) togglePresent(); };
 document.addEventListener("fullscreenchange", onFullscreen);
 document.addEventListener("webkitfullscreenchange", onFullscreen);
 let idleTimer = 0;
@@ -408,11 +410,49 @@ function tagAt(g, x, y, text, color) {
 requestAnimationFrame(tick);
 
 /* ---------- hand cursor: point at the screen, or touch it ---------- */
-const DWELL_MS = 850;
-const hand = { on: false, x: 0, y: 0, el: null, t0: 0, ax: 0, ay: 0, pinch: false, cool: 0, hover: null, pressedT: 0 };
-function clickableAt(x, y) {
-  const el = document.elementFromPoint(x, y);
-  return el && el.closest("button:not(:disabled), label.tog, summary");
+// Point one finger: the cursor follows it. Buttons pull the cursor in (no need to be exact).
+// Hold the pointing finger on a button for a moment, or pinch, to press it. An open hand moves
+// the cursor but never presses. Waving an open hand calls the nurse.
+const DWELL_MS = 650;
+function oneEuro(minCut = 1.0, beta = 0.01, dCut = 1.0) {
+  // steady when the hand is still, quick when it moves
+  let x = null, dx = 0;
+  const alpha = (cut, dt) => 1 / (1 + 1 / (2 * Math.PI * cut * dt));
+  const f = (v, dt) => {
+    if (x === null || dt <= 0) { x = v; return v; }
+    const d = (v - x) / dt;
+    dx += (d - dx) * alpha(dCut, dt);
+    x += (v - x) * alpha(minCut + beta * Math.abs(dx), dt);
+    return x;
+  };
+  f.reset = () => { x = null; dx = 0; };
+  return f;
+}
+const hand = { done: null, on: false, x: 0, y: 0, fx: oneEuro(), fy: oneEuro(), el: null, t0: 0, pinch: false, cool: 0,
+  hover: null, pressedT: 0, list: [], listT: 0 };
+function handTargets(now) {
+  if (now - hand.listT < 250) return hand.list;
+  hand.listT = now;
+  const out = [];
+  for (const el of document.querySelectorAll("button:not(:disabled), label.tog, summary, .site button")) {
+    if (el.closest("[hidden]")) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > innerHeight) continue;
+    const top = document.elementFromPoint(clamp(r.left + r.width / 2, 0, innerWidth - 1), clamp(r.top + r.height / 2, 0, innerHeight - 1));
+    if (!top || (top !== el && !el.contains(top))) continue;      // covered by the drawer or the alarm
+    out.push({ el, r });
+  }
+  hand.list = out;
+  return out;
+}
+function nearestTarget(x, y, now) {
+  let best = null, bd = Infinity;
+  for (const t of handTargets(now)) {
+    const dx = Math.max(t.r.left - x, 0, x - t.r.right), dy = Math.max(t.r.top - y, 0, y - t.r.bottom);
+    const d = Math.hypot(dx, dy) - (t.el === hand.el ? 26 : 0);        // the current button holds on a bit longer
+    if (d < bd) { bd = d; best = t; }
+  }
+  return best && bd <= 40 ? best : null;
 }
 function setHover(t) {
   if (hand.hover === t) return;
@@ -421,45 +461,142 @@ function setHover(t) {
   if (t) t.classList.add("hand-hover");
 }
 function press(t, now) {
-  hand.cool = now + 900; hand.pressedT = now; hand.el = null;
+  hand.cool = now + 700; hand.pressedT = now; hand.el = null; hand.listT = 0;
+  hand.done = t;                               // pressed once: move off it to press it again
   t.classList.remove("hand-pressed"); void t.offsetWidth; t.classList.add("hand-pressed");
   setTimeout(() => t.classList.remove("hand-pressed"), 450);
   t.click();
 }
+const label = (el) => (el.querySelector("b") || el).innerText.split("\n")[0].replace(/\s+\S{1,5}$/, "").trim().slice(0, 28);
 function stepHand(now, dt) {
   const box = $("hand"), p = S && S.pointer;
+  stepWave(p, now);
   if (!p || !sseOk || !$("l-hands").checked) {
-    if (hand.on) { box.hidden = true; hand.on = false; setHover(null); }
+    if (hand.on) { box.hidden = true; hand.on = false; setHover(null); hand.fx.reset(); hand.fy.reset(); }
     hand.el = null; hand.pinch = false;
     return;
   }
   let x, y;
   if (p.mode === "touch") { x = p.x * innerWidth; y = p.y * innerHeight; }
-  else {                                     // screen not in view: the camera frame is a big touchpad
+  else {                                     // screen not in view: the middle of the camera picture is a touchpad
     const mx = $("l-mirror").checked ? 1 - p.x : p.x;
-    x = clamp((mx - 0.12) / 0.76, 0, 1) * innerWidth;
-    y = clamp((p.y - 0.1) / 0.72, 0, 1) * innerHeight;
+    x = clamp((mx - 0.2) / 0.6, 0, 1) * innerWidth;
+    y = clamp((p.y - 0.15) / 0.55, 0, 1) * innerHeight;
   }
-  if (!hand.on) { hand.x = x; hand.y = y; box.hidden = false; hand.on = true; }
-  const k = 1 - Math.exp(-dt / 0.06);
-  hand.x += (x - hand.x) * k; hand.y += (y - hand.y) * k;
+  if (!hand.on) { box.hidden = false; hand.on = true; }
+  const rx = hand.fx(x, dt), ry = hand.fy(y, dt);
+  const tg = nearestTarget(rx, ry, now), t = tg && tg.el;
+  // show the cursor pulled onto the button it is going to press
+  let sx = rx, sy = ry;
+  if (tg) { sx = clamp(rx, tg.r.left + 6, tg.r.right - 6); sy = clamp(ry, tg.r.top + 6, tg.r.bottom - 6); }
+  const k = 1 - Math.exp(-dt / 0.05);
+  hand.x += (sx - hand.x) * k; hand.y += (sy - hand.y) * k;
   box.style.transform = `translate(${hand.x.toFixed(1)}px, ${hand.y.toFixed(1)}px)`;
-  const t = clickableAt(hand.x, hand.y), ready = now > hand.cool;
   setHover(t);
+  if (t !== hand.done) hand.done = null;
+  const ready = now > hand.cool && !hand.done;
   let prog = 0;
   if (t && p.pointing && ready) {
-    if (t !== hand.el || Math.hypot(hand.x - hand.ax, hand.y - hand.ay) > 30) { hand.el = t; hand.t0 = now; hand.ax = hand.x; hand.ay = hand.y; }
+    if (t !== hand.el) { hand.el = t; hand.t0 = now; }
     prog = (now - hand.t0) / DWELL_MS;
     if (prog >= 1) { press(t, now); prog = 0; }
   } else hand.el = null;
-  if (t && p.pinch && !hand.pinch && ready) press(t, now);
+  if (t && p.pinch && !hand.pinch && now > hand.cool) press(t, now);
   hand.pinch = p.pinch;
   box.style.setProperty("--p", clamp(prog, 0, 1).toFixed(3));
-  box.classList.toggle("dwell", prog > 0.03);
+  box.classList.toggle("dwell", prog > 0.02);
+  box.classList.toggle("snap", !!t);
   box.classList.toggle("open", !p.pointing && !p.pinch);
   box.classList.toggle("pressed", now - hand.pressedT < 220);
-  setText($("hand-hint"), t && !p.pointing && !p.pinch ? "Point one finger to press" : "");
+  const waving = wave.rev > 0 && wave.rev < WAVES;
+  setText($("hand-hint"), waving ? "Keep waving to call the nurse" : t ? (hand.done ? `Pressed · ${label(t)}` : p.pointing || p.pinch ? `Hold · ${label(t)}` : "Point one finger to press") : "");
 }
+
+/* ---------- wave at the camera to call the nurse ---------- */
+const WAVES = 3;                              // direction changes needed within 2 seconds
+const wave = { hist: [], lastT: 0, rev: 0, cool: 0, seen: 0 };
+function stepWave(p, now) {
+  const on = p && p.open && $("l-wave").checked && !(S.nurse && S.nurse.active) && now > wave.cool;
+  if (!on) {
+    if (now - wave.seen > 500) { wave.hist = []; wave.rev = 0; }
+  } else if (p.t !== wave.lastT) {
+    wave.lastT = p.t; wave.seen = now;
+    wave.hist.push([now, p.px ?? p.cx]);
+    while (wave.hist.length && now - wave.hist[0][0] > 2000) wave.hist.shift();
+    let dir = 0, ext = wave.hist[0][1], rev = 0;
+    for (const [, x] of wave.hist) {
+      if (!dir) { if (Math.abs(x - ext) > 0.04) { dir = Math.sign(x - ext); ext = x; } continue; }
+      if ((x - ext) * dir > 0) ext = x;
+      else if (Math.abs(x - ext) > 0.04) { rev++; dir = -dir; ext = x; }
+    }
+    wave.rev = rev;
+    if (rev >= WAVES) { wave.cool = now + 8000; wave.hist = []; wave.rev = 0; callNurse("wave"); }
+  }
+  $("btn-nurse").style.setProperty("--w", (wave.rev / WAVES).toFixed(2));
+}
+
+/* ---------- nurse alarm: loud siren, "Bedsore pain alert", until someone stops it ---------- */
+const audio = { ctx: null, nodes: null, spokeT: 0 };
+function unlockAudio() {
+  try {
+    if (!audio.ctx) audio.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.ctx.state === "suspended") audio.ctx.resume();
+  } catch (e) { /* no Web Audio */ }
+}
+addEventListener("pointerdown", unlockAudio, true);
+addEventListener("keydown", unlockAudio, true);
+function sirenOn(quieter) {
+  unlockAudio();
+  const c = audio.ctx;
+  if (!c || audio.nodes) return;
+  const out = c.createGain(), comp = c.createDynamicsCompressor();
+  out.gain.value = 0; out.connect(comp); comp.connect(c.destination);
+  const o1 = c.createOscillator(), o2 = c.createOscillator(), lfo = c.createOscillator(), depth = c.createGain();
+  o1.type = "sawtooth"; o2.type = "square"; o2.detune.value = 12;
+  o1.frequency.value = o2.frequency.value = 780;
+  lfo.type = "sine"; lfo.frequency.value = 0.8; depth.gain.value = 360;    // a rising and falling wail
+  lfo.connect(depth); depth.connect(o1.frequency); depth.connect(o2.frequency);
+  o1.connect(out); o2.connect(out);
+  out.gain.setTargetAtTime(quieter ? 0.35 : 0.8, c.currentTime, 0.05);
+  [o1, o2, lfo].forEach((o) => o.start());
+  audio.nodes = { out, osc: [o1, o2, lfo] };
+}
+function sirenOff() {
+  if (audio.nodes) {
+    const { out, osc } = audio.nodes;
+    out.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.03);
+    setTimeout(() => osc.forEach((o) => { try { o.stop(); } catch (e) { /* already stopped */ } }), 250);
+    audio.nodes = null;
+  }
+  if (audio.spokeT && window.speechSynthesis) { speechSynthesis.cancel(); audio.spokeT = 0; }
+}
+let nurseAsked = 0, nurseStopped = 0;
+function callNurse(source) {
+  unlockAudio();
+  nurseAsked = performance.now(); nurseStopped = 0;
+  act("nurse", { value: true, source });
+  renderAlarm();
+}
+$("btn-nurse-stop").addEventListener("click", () => { nurseStopped = performance.now(); nurseAsked = 0; renderAlarm(); });
+function renderAlarm() {
+  const n = (S && S.nurse) || {}, now = performance.now();
+  const on = (!!n.active && now - nurseStopped > 2000) || (nurseAsked && now - nurseAsked < 2000);
+  document.body.classList.toggle("alarming", !!on);
+  $("alarm").hidden = !on;
+  if (!on) { sirenOff(); return; }
+  const sec = Math.round(n.seconds || 0);
+  setText($("alarm-time"), n.active ? `Nurse called · ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}` : "Calling the nurse...");
+  sirenOn(n.server_sound);
+  if (!n.server_sound && window.speechSynthesis && Date.now() - audio.spokeT > 5000) {
+    audio.spokeT = Date.now();
+    const u = new SpeechSynthesisUtterance("Bedsore pain alert. Nurse needed."); u.volume = 1; u.rate = 0.95;
+    speechSynthesis.speak(u);
+  }
+  const muted = !audio.ctx || audio.ctx.state !== "running";
+  setText($("alarm-note"), muted ? (n.server_sound ? "The alarm is sounding on the Derma computer. Touch this screen to sound it here too."
+    : "Touch this screen to turn the sound on.") : "");
+}
+setInterval(() => { if (S) renderAlarm(); }, 500);
 
 /* ---------- screen guard: corner markers the camera looks for ---------- */
 let MARKERS = null;
@@ -544,8 +681,23 @@ function adaptMarkers() {
 }
 
 /* ---------- panels ---------- */
+function renderPill() {
+  const n = S.nurse || {}, w = S.warnings || [], p = S.posture || {};
+  const fix = (S.checks || []).filter((x) => !x.ok).length;
+  const c = n.active ? ["bad", "Nurse called"]
+    : w.length ? ["bad", `${w.length} alert${w.length > 1 ? "s" : ""}`]
+    : p.turn_due ? ["warn", "Turn the patient now"]
+    : !p.label || p.label === "unknown" ? ["", "No patient in view"]
+    : fix ? ["warn", `${fix} position check${fix > 1 ? "s" : ""} to fix`]
+    : ["ok", "All good"];
+  const el = $("pill");
+  if (el.className !== "pill " + c[0]) el.className = "pill " + c[0];
+  setText(el.querySelector("span"), c[1]);
+}
+
 function renderTop() {
   const cam = S.camera || {};
+  renderPill();
   const live = cam.state === "live", paused = cam.state === "paused";
   chip($("chip-cam"), live ? "live" : cam.state === "error" ? "bad" : "warn",
     live ? cam.source : paused ? `${cam.source} paused` : cam.state === "error" ? "Camera error" : "Starting camera", cam.detail);
@@ -611,7 +763,7 @@ function renderViewport() {
   if (html) setHTML(msg, html);
   const p = S.posture;
   $("vp-tag").hidden = !p || p.label === "unknown";
-  if (p) { setText($("vp-posture"), pname(p.label)); setText($("vp-conf"), num(p.confidence, 2)); }
+  if (p) setText($("vp-posture"), pname(p.label));
 }
 
 function renderMetrics() {
@@ -632,30 +784,25 @@ function renderMetrics() {
 function renderPosition() {
   const p = S.posture;
   if (!p) return;
-  setText($("pos-meta"), p.label === "unknown" ? "" : `smoothed over 30 frames`);
+  setText($("pos-meta"), p.label === "unknown" ? "" : `${Math.round(p.confidence * 100)}% sure`);
   if (p.label === "unknown" && !p.minutes) {
-    setHTML($("pos"), `<div class="empty"><b>No position yet</b>The position is shown once the patient has been visible for about a second.</div>`);
+    setHTML($("pos"), `<div class="empty"><b>No patient in view yet</b>The position shows once the shoulders and hips have been visible for about a second.</div>`);
     return;
   }
   const frac = Math.min(1, p.minutes / p.interval);
   const cls = p.turn_due ? "bad" : frac > 0.8 ? "warn" : "ok";
-  const due = p.turn_due ? `<span style="color:var(--bad)">Overdue ${mins(-p.until_turn)}</span>` : `in ${mins(p.until_turn)}`;
-  const avoid = (S.wound_sites || []).length ? `<div class="faint" style="font-size:12px">Avoids ${esc(S.wound_sites.join(", "))}</div>` : "";
+  const avoid = (S.wound_sites || []).length ? `<div class="faint" style="font-size:13px;margin-top:2px">Keeps weight off ${esc(S.wound_sites.join(", "))}</div>` : "";
   setHTML($("pos"), `
-    <div class="big">${esc(pname(p.label))}</div>
-    <div class="sub">${p.label === "unknown" ? "Patient left the frame; timer keeps running" : `Detected ${num(p.confidence, 2)} confidence`}</div>
-    <div class="divider"></div>
-    <div class="kv">
-      <span class="k">In position</span><span class="v mono">${hms(p.minutes)}</span>
-      <span class="k">Turn due</span><span class="v">${due}</span>
-      <span class="k"></span><span class="v"><div class="bar ${cls}"><i style="width:${(frac * 100).toFixed(1)}%"></i></div></span>
-      <span class="k">Next position</span><span class="v">${esc(nextName(p.next))}${avoid}</span>
-      <span class="k">Interval</span><span class="v mono">${Math.round(p.interval)} min</span>
-    </div>`);
+    <div class="pos-name">${esc(pname(p.label))}</div>
+    <div class="faint">${p.label === "unknown" ? "Patient out of view; the timer keeps running" : `In this position for ${mins(p.minutes)}`}</div>
+    <div class="turn ${cls}"><span class="l">${p.turn_due ? "Turn" : "Next turn in"}</span><span class="t">${p.turn_due ? `now · ${mins(-p.until_turn)} late` : mins(p.until_turn)}</span></div>
+    <div class="bar ${cls}"><i style="width:${(frac * 100).toFixed(1)}%"></i></div>
+    <div class="next">Turn to: <b>${esc(nextName(p.next))}</b>${avoid}</div>`);
 }
 
 function renderAnimal() {
   const an = S.animals || {}, items = an.items || [];
+  $("animal-panel").hidden = !an.species;
   setText($("animal-meta"), items.length > 1 ? `${items.length} in view` : "");
   if (an.state === "off") { setHTML($("animal"), `<div class="empty">Animal detection is off. Restart without --no-animals to use it.</div>`); return; }
   if (an.state === "loading") {
@@ -689,25 +836,21 @@ function renderAnimal() {
 
 function renderAlerts() {
   const w = S.warnings || [];
-  const p = S.posture || {};
-  const info = p.label && p.label !== "unknown" ? [`<div class="info">${esc(pname(p.label))} · ${p.turn_due ? "turn due now" : `turn in ${mins(p.until_turn)}`}</div>`] : [];
-  setHTML($("vp-alerts"), info.concat(w.slice(0, 3).map((x) => `<div>${esc(x)}</div>`)).join(""));
   setText($("alerts-meta"), w.length ? `${w.length} active` : "");
-  setHTML($("alerts"), w.length ? w.map((x) => `<div class="alert-row">${esc(x)}</div>`).join("") : `<div class="empty">No alerts.</div>`);
+  setHTML($("alerts"), w.length ? w.map((x) => `<div class="alert-row">${esc(x)}</div>`).join("") : `<div class="okbox">No alerts</div>`);
 }
 
 function renderChecks() {
   const c = S.checks || [], gd = S.guide || {};
-  const bad = c.filter((x) => !x.ok).length;
-  setText($("checks-meta"), c.length ? (bad ? `${bad} to fix` : "all good") : "");
-  const rows = c.length
-    ? `<ul class="list">${c.map((x) => `<li><span class="tag ${x.ok ? "ok" : "warn"}">${x.ok ? "OK" : "Fix"}</span><span>${esc(x.text)}</span></li>`).join("")}</ul>`
-    : `<div class="empty">Nothing to measure in this position yet.</div>`;
+  const bad = c.filter((x) => !x.ok);
+  const rows = !c.length ? "" : bad.length
+    ? `<ul class="list">${bad.map((x) => `<li><span class="tag warn">Fix</span><span>${esc(x.text)}</span></li>`).join("")}</ul>`
+    : `<div class="allok">Position checks OK (${c.length})</div>`;
   const steps = (gd.steps || []).length
-    ? `<details ${gd.turning ? "open" : ""}><summary>${gd.turning ? "Turn to " + esc(nextName(gd.posture)) : "Steps for " + esc(pname(gd.posture).toLowerCase())} (${gd.steps.length})</summary>
+    ? `<details ${gd.turning ? "open" : ""}><summary>${gd.turning ? "How to turn to " + esc(nextName(gd.posture).toLowerCase()) : "How to position " + esc(pname(gd.posture).toLowerCase())}</summary>
        <ol class="steps">${gd.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`
     : "";
-  setHTML($("checks"), rows + (steps ? `<div class="divider"></div>${steps}` : ""));
+  setHTML($("checks"), rows + steps);
 }
 
 function spark(hist) {
@@ -720,6 +863,7 @@ function spark(hist) {
 
 function renderWound() {
   const sc = S.scan || {}, w = S.wound, c = S.classifier || {};
+  $("wound-panel").hidden = !w && !["scanning", "error", "none"].includes(sc.state);
   let top = "";
   if (sc.state === "scanning") {
     top = `<div class="stack"><div class="row between"><b style="font-weight:500">Scanning with Gemma</b><span class="mono muted">${num(sc.elapsed, 1)} s</span></div>
@@ -806,29 +950,33 @@ function heatColor(v) {
   }
   return HEAT[HEAT.length - 1][1];
 }
+const LEVEL = (v) => v >= 0.66 ? ["bad", "High"] : v >= 0.35 ? ["warn", "Medium"] : v >= 0.06 ? ["ok", "Low"] : ["", "None"];
 function renderMat() {
   for (const b of $("mat-mode").children) b.classList.toggle("on", b.dataset.m === matMode);
   const m = S.mat || {}, demo = m.status === "simulated" && m.fallback;
-  setText($("mat-meta"), m.status === "live" ? `${m.w}×${m.h} · ${m.format || m.port || "live"}` : demo ? "demo values" : "");
+  setText($("mat-meta"), m.status === "live" ? "live" : demo ? "demo values" : m.status === "simulated" ? "simulator" : "");
+  $("btn-mat-zero").hidden = m.status !== "live";
   const el = $("mat");
   if (!m.grid) {
     const msg = {
       off: "<b>Pressure mat off</b>Restart without --mat off to read the mat.",
-      connecting: `<b>Connecting to the mat</b>${esc(m.detail || "Looking for the USB serial port.")}`,
-      disconnected: `<b>Mat not connected</b>${esc(m.detail || "")} Plug the mat into a USB port; it connects by itself. To try without it, run derma-ui --mat sim.`,
-    }[m.status] || "<b>Waiting for the first frame</b>";
+      connecting: `<b>Connecting to the mat</b>${esc(m.detail || "Looking for the USB port.")}`,
+      disconnected: `<b>Mat not connected</b>${esc(m.detail || "")} Plug the mat into a USB port; it connects by itself.`,
+    }[m.status] || "<b>Waiting for the mat</b>";
     setHTML(el, `<div class="empty">${msg}</div>`);
     return;
   }
   if (!el.querySelector("canvas")) {
-    el.innerHTML = `<div class="heat"><canvas id="heat"></canvas><div class="scale"><span id="heat-lo">0</span><i></i><span id="heat-hi">255</span></div></div>
-      <div class="mat-regions"><div class="mat-note" id="mat-note"></div><table id="mat-table"></table></div>`;
+    el.innerHTML = `<div class="heat"><canvas id="heat"></canvas><div class="scale"><span id="heat-lo">0</span><i></i><span id="heat-hi">max</span></div></div>
+      <div class="mat-regions"><div class="mat-note" id="mat-note"></div><div id="mat-table"></div></div>`;
     el._h = null;
   }
-  setText($("mat-note"), demo ? `Demo values until the mat sends data. ${m.detail || "Looking for the mat."}` : "");
+  const cal = m.calibration || {};
+  setText($("mat-note"), demo ? `Demo values until the mat sends data. ${m.detail || ""}` : "");
+  $("btn-mat-zero").title = `Sets every sensor to 0 right now. Use it with nobody on the mat.${cal.gain > 1.05 ? ` Weak mat: values x${cal.gain}.` : ""}`;
   const limit = (S.posture && S.posture.interval) || 120;
   const cells = matMode === "load" ? m.load.map((r) => r.map((v) => v / limit)) : m.grid;
-  const box = el.clientHeight - 20 - 18, size = Math.max(120, Math.min(200, box));
+  const size = 150;
   const cv = $("heat"), dpr = window.devicePixelRatio || 1;
   const cw = Math.round(size * m.w / Math.max(m.w, m.h)), ch = Math.round(size * m.h / Math.max(m.w, m.h));
   if (cv.width !== cw * dpr || cv.height !== ch * dpr) { cv.width = cw * dpr; cv.height = ch * dpr; cv.style.width = cw + "px"; cv.style.height = ch + "px"; }
@@ -840,22 +988,20 @@ function renderMat() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
   g.drawImage(off, 0, 0, cw, ch);
-  const sx = cw / m.w, sy = ch / m.h;
-  g.strokeStyle = "rgba(17,17,17,.18)"; g.lineWidth = 1;
-  for (const r of m.regions) { const [x0, y0, x1, y1] = r.box; g.strokeRect(x0 * sx + .5, y0 * sy + .5, (x1 - x0) * sx - 1, (y1 - y0) * sy - 1); }
-  const worst = m.regions[0];
+  const sx = cw / m.w, sy = ch / m.h, worst = m.regions[0];
   if (worst && worst.risk >= 0.75) {
     const [x0, y0, x1, y1] = worst.box;
     g.strokeStyle = "#111"; g.lineWidth = 2; g.setLineDash([4, 3]); g.strokeRect(x0 * sx + 1, y0 * sy + 1, (x1 - x0) * sx - 2, (y1 - y0) * sy - 2); g.setLineDash([]);
   }
   g.font = "500 9px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.55)"; g.fillText("HEAD", 4, 10);
-  setText($("heat-lo"), matMode === "load" ? "0 min" : "0");
-  setText($("heat-hi"), matMode === "load" ? `${Math.round(limit)} min` : "max");
-  setHTML($("mat-table"), `<tr class="faint"><td class="n">Region</td><td class="m">Peak</td><td class="m">Loaded</td><td>Risk</td></tr>` + m.regions.map((r) => `<tr>
-    <td class="n">${esc(r.name)}</td>
-    <td class="m">${Math.round(r.peak * 100)}%</td>
-    <td class="m">${Math.round(r.load_min)}m</td>
-    <td class="b"><div class="bar ${riskClass(r.risk)}"><i style="width:${Math.min(100, r.risk * 100).toFixed(0)}%"></i></div></td></tr>`).join(""));
+  setText($("heat-lo"), matMode === "load" ? "0 min" : "none");
+  setText($("heat-hi"), matMode === "load" ? `${Math.round(limit)} min` : "high");
+  // the most loaded spots in words; levels are stable (the server smooths), times in whole minutes
+  const top = m.regions.filter((r) => r.peak >= 0.06 || r.load_min >= 1).slice(0, 4);
+  setHTML($("mat-table"), top.length ? top.map((r) => {
+    const [c, t] = r.risk >= 1 ? ["bad", "Too long"] : LEVEL(r.peak);
+    return `<div class="lvl"><span class="n">${esc(r.name)}${r.load_min >= 1 ? ` <span class="faint">${Math.round(r.load_min)} min</span>` : ""}</span><span class="tag ${c}">${t}</span></div>`;
+  }).join("") : `<div class="empty">No pressure on the mat</div>`);
 }
 
 function renderEvents() {
@@ -876,16 +1022,20 @@ function syncToggles() {
   postLayout(true);
 }
 
-let lastPanels = 0;
+let lastPanels = 0, lastDrawer = 0;
 function render() {
   syncToggles();
   renderTop();
+  renderAlarm();
   updateFollow();
   const now = performance.now();
   if (now - lastPanels < 100) return;       // the panels 10 times a second is plenty; the drawing runs every frame
   lastPanels = now;
   renderViewport(); renderCams();
-  if (S.posture) { renderMetrics(); renderPosition(); renderAnimal(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderMat(); renderEvents(); }
+  if (S.posture) {
+    renderPosition(); renderAlerts(); renderChecks(); renderMat(); renderAnimal(); renderWound();
+    if (!$("drawer").hidden || now - lastDrawer > 1000) { lastDrawer = now; renderMetrics(); renderZones(); renderSession(); renderEvents(); }
+  }
   if (S.screen && S.screen.available) adaptMarkers();
 }
 
