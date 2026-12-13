@@ -1,8 +1,8 @@
 """Derma bedside unit: parametric enclosure in a clean, Apple-like style.
 
 Holds a Mac mini (M4) on its dock, an Arduino Uno, a GeeekPi 7" 1024x600 capacitive touch display
-(with its dual speakers) and a camera behind the front, and a TOPTRO TP2 upright mini projector
-standing in a dock on top.
+(with its dual speakers) and a camera behind the front. Optional: a dock on the roof for a TOPTRO TP2
+upright mini projector (PROJECTOR_DOCK = True).
 
 Design:
   - one flat front panel; the screen sits flush in it with an even 2 cm border
@@ -10,7 +10,7 @@ Design:
     and lines up on 4 pins
   - perforated hole grids on the back and top for air; air comes in through the recessed base
   - a small camera dot centred above the screen
-  - the projector stands in a shallow dock on the roof, held by its own 1/4" tripod thread, with its
+  - optional: the projector stands in a shallow dock on the roof, held by its own 1/4" tripod thread, with its
     cables going down through the roof; its head turns freely to aim at the bed
 
 Writes hardware/stl/derma_body.stl and hardware/stl/derma_front_cover.stl.
@@ -41,12 +41,14 @@ DISP_CLR = 0.5
 BORDER = 20.0                      # even border around the screen (the "2 cm bezel")
 LEDGE = 4.0                        # ledge behind the glass; stick the display on with VHB tape
 
-# Mac mini M4 and the dock under it
+# Mac mini M4 and the UGREEN Mac mini dock (with M.2 NVMe slot) under it
 MM_W, MM_D, MM_H = 127.0, 127.0, 50.0
-DOCK_H = 26.0                      # measure your dock
+DOCK_W, DOCK_D = 128.0, 128.0      # UGREEN dock footprint, matches the Mac mini (measure yours)
+DOCK_H = 26.0                      # UGREEN dock height (measure yours)
 STACK_CLR = 1.0
 RAIL_H = 4.0
 
+PROJECTOR_DOCK = False             # True adds the projector dock to the roof
 # Projector: TOPTRO TP2 upright mini projector, listed 3.54" x 5.31" x 7" (90 x 135 x 178 mm).
 # At 178 mm tall it can't go inside without making the box too big for a printer bed, so it stands
 # in a dock on the roof. The dock is square, so the projector fits either way round.
@@ -71,11 +73,12 @@ FOOT_INSET = 14.0
 # ========================================================================
 
 PAD = max(PROJ_A, PROJ_B) + 2 * DOCK_CLR          # square dock on the roof
-W = round(max(DISP_W + 2 * DISP_CLR + 2 * BORDER, PAD + 2 * 22.0))
+STACK_W = max(MM_W, DOCK_W)
+W = round(max(DISP_W + 2 * DISP_CLR + 2 * BORDER, PAD + 2 * 22.0 if PROJECTOR_DOCK else 0))
 CX = W / 2
 COVER_T = DISP_T + LEDGE                           # front panel thickness
 MM_Y0 = 30.0
-D = max(MM_Y0 + MM_D + 2 * STACK_CLR + 6.0, PAD + 2 * 10.0)
+D = max(MM_Y0 + max(MM_D, DOCK_D) + 2 * STACK_CLR + 6.0, PAD + 2 * 10.0 if PROJECTOR_DOCK else 0)
 DOCK_Z0 = WALL + RAIL_H
 MM_Z0 = DOCK_Z0 + DOCK_H
 MM_Z1 = MM_Z0 + MM_H
@@ -83,7 +86,7 @@ DISP_Z0 = BORDER                                   # screen sits BORDER above th
 DISP_Z1 = DISP_Z0 + DISP_H + 2 * DISP_CLR
 DECK_Z = MM_Z1 + 9.0
 UNO_TOP = DECK_Z + 3 + STAND_H + 20.0                # board + headers + wires
-ROOF_T = DOCK_DEPTH + 3.0                          # roof is thicker where the dock is
+ROOF_T = DOCK_DEPTH + 3.0 if PROJECTOR_DOCK else WALL   # roof is thicker where the dock is
 H = round(max(DISP_Z1 + BORDER, UNO_TOP + ROOF_T + 4.0))   # even 2 cm border above the screen too
 CAM_Z = DISP_Z1 + BORDER / 2
 CAM_X = CX
@@ -148,9 +151,9 @@ def uno_point(bx, by):
     return UNO_X + by, UNO_Y - bx
 
 
-STACK_X0 = CX - MM_W / 2 - STACK_CLR
-STACK_X1 = CX + MM_W / 2 + STACK_CLR
-STACK_Y1 = MM_Y0 + MM_D + 2 * STACK_CLR
+STACK_X0 = CX - STACK_W / 2 - STACK_CLR
+STACK_X1 = CX + STACK_W / 2 + STACK_CLR
+STACK_Y1 = MM_Y0 + max(MM_D, DOCK_D) + 2 * STACK_CLR
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +179,8 @@ def build_body() -> Manifold:
         parts.append(cyl_z(x, y, STAND_OD / 2, DECK_Z + 3, DECK_Z + 3 + STAND_H))
 
     # thicker roof under the projector dock
-    parts.append(rbox_z(PAD_X0 - 6, PAD_X0 + PAD + 6, PAD_Y0 - 6, PAD_Y0 + PAD + 6, H - ROOF_T, H - 1, 12))
+    if PROJECTOR_DOCK:
+        parts.append(rbox_z(PAD_X0 - 6, PAD_X0 + PAD + 6, PAD_Y0 - 6, PAD_Y0 + PAD + 6, H - ROOF_T, H - 1, 12))
 
     # recessed base: hollow plinth with round intake holes around its sides
     foot = rbox_z(FOOT_INSET, W - FOOT_INSET, FOOT_INSET, D - FOOT_INSET, -FOOT, 0.5, 12)
@@ -205,11 +209,16 @@ def build_body() -> Manifold:
     cuts += [rbox_y(a, b, yb0, yb1, c, d, 4) for a, b, c, d in windows]
     grid = hole_grid(24.0, UNO_X - 10, DECK_Z + 3, H - 22.0)
     cuts += [cyl_y(a, b, 2.0, yb0, yb1, 16) for a, b in grid]
-    # roof: the projector dock (shallow rounded pocket), tripod screw hole, cable hole, slim vent strips
-    cuts.append(rbox_z(PAD_X0, PAD_X0 + PAD, PAD_Y0, PAD_Y0 + PAD, H - DOCK_DEPTH, H + 1, 10))
-    cuts.append(cyl_z(CX, PAD_Y0 + PAD / 2, TRIPOD_D / 2, H - ROOF_T - 1, H + 1, 32))
-    cuts.append(rbox_z(CX - 28, CX + 28, PAD_Y0 + PAD - 34, PAD_Y0 + PAD - 12, H - ROOF_T - 1, H + 1, 8))
-    for x0, x1 in ((24.0, PAD_X0 - 10), (PAD_X0 + PAD + 10, W - 24.0)):
+    if PROJECTOR_DOCK:
+        # roof: the projector dock (shallow rounded pocket), tripod screw hole, cable hole, slim vent strips
+        cuts.append(rbox_z(PAD_X0, PAD_X0 + PAD, PAD_Y0, PAD_Y0 + PAD, H - DOCK_DEPTH, H + 1, 10))
+        cuts.append(cyl_z(CX, PAD_Y0 + PAD / 2, TRIPOD_D / 2, H - ROOF_T - 1, H + 1, 32))
+        cuts.append(rbox_z(CX - 28, CX + 28, PAD_Y0 + PAD - 34, PAD_Y0 + PAD - 12, H - ROOF_T - 1, H + 1, 8))
+        strips = ((24.0, PAD_X0 - 10), (PAD_X0 + PAD + 10, W - 24.0))
+    else:
+        # roof: perforated grid over the back two thirds (exhaust)
+        strips = ((28.0, W - 28.0),)
+    for x0, x1 in strips:
         if x1 - x0 > 8:
             cuts += [cyl_z(a, b, 2.0, H - WALL - 1, H + 1, 16) for a, b in hole_grid(x0, x1, 40.0, D - 22.0)]
     # magnets and alignment holes in the rim face
