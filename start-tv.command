@@ -40,5 +40,5 @@ if [ "$STAMP" != "$(cat venv/.installed 2>/dev/null)" ]; then
   echo "$STAMP" > venv/.installed
 fi
 
-echo "Derma on the TV. Hold a fingertip over a button on the TV to press it. Press x to mirror, q to quit."
+echo "Derma on the TV. Main screen: camera. TV: Derma. Hold a fingertip on a button to press it. Press x to mirror, q to quit."
 venv/bin/derma --tv --mat sim "$@" || fail "Derma stopped with an error. Send a screenshot of this window."

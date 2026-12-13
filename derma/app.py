@@ -51,7 +51,8 @@ def parse_args():
     p.add_argument("--single", action="store_true",
                    help="the projector is the only display: no monitor window, camera only for hand touch")
     p.add_argument("--tv", action="store_true",
-                   help="a TV is the only display: like --single, but drawn straight (no projector calibration)")
+                   help="TV on the extended display, drawn straight (no projector calibration); the main screen "
+                        "shows the camera feed with the tracked fingertip and the buttons")
     p.add_argument("--mirror", action="store_true", help="flip the camera left-right (camera facing you)")
     p.add_argument("--mat", default="auto", help="pressure mat: auto | serial port | sim (demo values) | off")
     p.add_argument("--mat-baud", type=int, default=115200)
@@ -173,7 +174,7 @@ def main():
 
     proj_size = tuple(int(v) for v in args.projector.lower().split("x"))
     use_projector = not args.no_projector and not args.headless
-    single = (args.single or args.tv) and use_projector
+    single = args.single and not args.tv and use_projector
     if args.projector_x is None:
         if args.single and not args.tv:
             args.projector_x = 0                   # the projector is the Mac's only screen
@@ -214,7 +215,7 @@ def main():
 
     calib = None if (args.calibrate or args.tv) else Calibration.load(args.calibration)
     mirror = args.mirror
-    if calib is None and use_projector and not single:
+    if calib is None and use_projector and not single and not args.tv:
         calib = calibrate_auto(cap, proj_size, args.calibration)
 
     frozen = None
@@ -270,9 +271,20 @@ def main():
             draw_mat_panel(canvas, engine, int(proj_size[0] * 0.03), int(proj_size[1] * 0.62),
                            int(proj_size[1] * 0.32))
         touch.draw(canvas)
-        if single:
+        if single or args.tv:
             for tip, _ in tips:   # show where the camera sees the fingertip
                 cv2.circle(canvas, (int(tip[0]), int(tip[1])), 14, (255, 255, 255), 3)
+        if args.tv:
+            # camera feed on the main screen: the TV's buttons and the fingertip, in camera pixels
+            sx, sy = fw / proj_size[0], fh / proj_size[1]
+            for b in buttons:
+                x, y, w, h = b.rect
+                c = (235, 170, 60) if b.toggled else (200, 200, 200)
+                cv2.rectangle(view, (int(x * sx), int(y * sy)), (int((x + w) * sx), int((y + h) * sy)), c, 2)
+                cv2.putText(view, b.label, (int(x * sx) + 6, int((y + h / 2) * sy) + 6),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, c, 1)
+            for tip, pinch in tips:
+                cv2.circle(view, (int(tip[0] * sx), int(tip[1] * sy)), 12, (0, 255, 255), -1 if pinch else 3)
 
         if args.headless:
             if args.max_frames and n >= args.max_frames:
@@ -297,7 +309,7 @@ def main():
             mirror = not mirror
         elif key == ord("c") and use_projector and not args.tv:
             calib = calibrate_auto(cap, proj_size, args.calibration, preview=not single) or calib
-        elif key == ord("m") and use_projector and not single:
+        elif key == ord("m") and use_projector and not single and not args.tv:
             calib = calibrate_manual(cap, proj_size, args.calibration) or calib
 
     engine.close()
