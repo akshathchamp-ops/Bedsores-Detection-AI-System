@@ -19,6 +19,8 @@ On a Mac, double-click **start.command** in the project folder. That's it.
 
 Projector only (no screen): double-click `start-projector.command`. The projector is the one display, the camera is used only to read your hand so the projection works like a touch screen, and the pressure mat shows demo values (`--mat sim`). Use `--mat auto` once the real mat is plugged in.
 
+TV only: double-click `start-tv.command`. Same as above, but the TV shows the camera view straight (no projector calibration). Press `x` to mirror the picture if the camera faces you.
+
 The first time takes a few minutes to set up. Then the browser opens with your camera, the body outline and the pressure points. To stop, close the Terminal window.
 
 ## Developer setup

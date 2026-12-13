@@ -17,7 +17,9 @@ What it does each frame
 
 Keys (monitor window): q quit | c calibrate projector | s scan wound | o outline | z zones
                        g position guide | t log a manual turn | f freeze projection
-                       m manual 4-click calibration
+                       m manual 4-click calibration | x mirror the camera
+
+TV mode (--tv): a TV is the only display; everything is drawn straight from the camera view.
 
 Research prototype. Not clinically validated. Not for diagnosis or treatment decisions.
 """
@@ -47,6 +49,9 @@ def parse_args():
     p.add_argument("--no-projector", action="store_true", help="monitor window only")
     p.add_argument("--single", action="store_true",
                    help="the projector is the only display: no monitor window, camera only for hand touch")
+    p.add_argument("--tv", action="store_true",
+                   help="a TV is the only display: like --single, but drawn straight (no projector calibration)")
+    p.add_argument("--mirror", action="store_true", help="flip the camera left-right (camera facing you)")
     p.add_argument("--mat", default="auto", help="pressure mat: auto | serial port | sim (demo values) | off")
     p.add_argument("--mat-baud", type=int, default=115200)
     p.add_argument("--mat-protocol", choices=["binary", "ascii"], default="binary")
@@ -154,7 +159,7 @@ def main():
 
     proj_size = tuple(int(v) for v in args.projector.lower().split("x"))
     use_projector = not args.no_projector and not args.headless
-    single = args.single and use_projector
+    single = (args.single or args.tv) and use_projector
     if single:
         args.projector_x = 0
     cap = open_camera(args.camera)
@@ -186,7 +191,8 @@ def main():
         cv2.moveWindow(PROJECTOR, args.projector_x, 0)
         cv2.setWindowProperty(PROJECTOR, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
-    calib = None if args.calibrate else Calibration.load(args.calibration)
+    calib = None if (args.calibrate or args.tv) else Calibration.load(args.calibration)
+    mirror = args.mirror
     if calib is None and use_projector and not single:
         calib = calibrate_auto(cap, proj_size, args.calibration)
 
@@ -199,6 +205,8 @@ def main():
         ok, frame = cap.read()
         if not ok:
             break
+        if mirror:
+            frame = cv2.flip(frame, 1)
         n += 1
         now = time.time()
         fh, fw = frame.shape[:2]
@@ -220,7 +228,7 @@ def main():
                 engine.request_scan()
             elif key == "turn":
                 engine.log_turn()
-            elif key == "calib" and use_projector:
+            elif key == "calib" and use_projector and not args.tv:
                 calib = calibrate_auto(cap, proj_size, args.calibration, preview=not single) or calib
             if key in ("scan", "turn", "calib"):
                 next(b for b in buttons if b.key == key).toggled = False
@@ -264,7 +272,9 @@ def main():
             names = {"o": "outline", "z": "zones", "f": "freeze", "g": "guide"}
             b = next(b for b in buttons if b.key == names[chr(key)])
             b.toggled = not b.toggled
-        elif key == ord("c") and use_projector:
+        elif key == ord("x"):
+            mirror = not mirror
+        elif key == ord("c") and use_projector and not args.tv:
             calib = calibrate_auto(cap, proj_size, args.calibration, preview=not single) or calib
         elif key == ord("m") and use_projector and not single:
             calib = calibrate_manual(cap, proj_size, args.calibration) or calib
