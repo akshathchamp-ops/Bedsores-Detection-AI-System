@@ -22,7 +22,7 @@
     <span class="chip" id="chip-scan"><i class="dot"></i><span>Gemma idle</span></span>
   </div>
   <div class="actions">
-    <button class="btn" id="btn-present" title="Full screen on this display">Present <kbd>P</kbd></button>
+    <button class="btn" id="btn-present" title="Camera view on the whole screen">Full screen <kbd>P</kbd></button>
     <button class="btn" id="btn-pause" title="Pause the feed">Pause <kbd>Space</kbd></button>
     <button class="btn" id="btn-turn" title="Record that the patient was repositioned">Log turn <kbd>T</kbd></button>
     <button class="btn primary" id="btn-scan" title="Find and outline a wound in the current frame">Scan wound <kbd>S</kbd></button>
@@ -45,7 +45,7 @@
       <label class="tog"><input type="checkbox" id="l-labels"> Labels <kbd>L</kbd></label>
       <span class="sep"></span>
       <label class="tog"><input type="checkbox" id="l-mirror"> Mirror <kbd>M</kbd></label>
-      <label class="tog" id="tog-guard" hidden><input type="checkbox" id="l-guard" checked> Screen guard <kbd>G</kbd></label>
+      <label class="tog" id="tog-guard" hidden title="Shows markers in the corners so the camera can find this screen and black it out"><input type="checkbox" id="l-guard-on"> Screen guard <kbd>G</kbd></label>
       <label class="tog" id="tog-hands" hidden><input type="checkbox" id="l-hands" checked> Touch <kbd>H</kbd></label>
       <span class="right mono faint" id="frame-meta"></span>
     </div>
@@ -54,6 +54,8 @@
       <canvas id="overlay"></canvas>
       <div class="vp-tag" id="vp-tag" hidden><span id="vp-posture"></span><span class="mono" id="vp-conf"></span></div>
       <div class="vp-zoom mono" id="vp-zoom" hidden></div>
+      <button class="btn vp-exit" id="btn-exit-full">Exit full screen <kbd>P</kbd></button>
+      <div class="vp-alerts" id="vp-alerts"></div>
       <div class="vp-msg" id="vp-msg"><b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span></div>
     </div>
     <div class="metrics" id="metrics"></div>
@@ -62,9 +64,13 @@
         <div class="panel-h"><span>Pressure mat <span class="meta" id="mat-meta"></span></span><span class="seg" id="mat-mode"><button data-m="pressure" class="on">Pressure</button><button data-m="load">Time loaded</button></span></div>
         <div class="mat-b" id="mat"></div>
       </div>
-      <div class="panel events">
-        <div class="panel-h">Events <span class="meta" id="events-meta"></span></div>
-        <div class="scroll"><table id="events"></table></div>
+      <div class="panel scrolly" id="alerts-panel">
+        <div class="panel-h">Alerts <span class="meta" id="alerts-meta"></span></div>
+        <div class="panel-b" id="alerts"></div>
+      </div>
+      <div class="panel scrolly">
+        <div class="panel-h">Position checks <span class="meta" id="checks-meta"></span></div>
+        <div class="panel-b" id="checks"></div>
       </div>
     </div>
   </section>
@@ -77,14 +83,6 @@
     <div class="panel" id="animal-panel">
       <div class="panel-h">Animal <span class="meta" id="animal-meta"></span></div>
       <div class="panel-b" id="animal"></div>
-    </div>
-    <div class="panel" id="alerts-panel">
-      <div class="panel-h">Alerts <span class="meta" id="alerts-meta"></span></div>
-      <div class="panel-b" id="alerts"></div>
-    </div>
-    <div class="panel">
-      <div class="panel-h">Position checks <span class="meta" id="checks-meta"></span></div>
-      <div class="panel-b" id="checks"></div>
     </div>
     <div class="panel">
       <div class="panel-h">Wound <span class="meta" id="wound-meta"></span></div>
@@ -105,6 +103,10 @@
         <div class="field"><span></span>
           <div class="row"><select class="input" id="in-site"></select><button class="btn small" id="btn-site">Add</button></div></div>
       </div>
+    </div>
+    <div class="panel events">
+      <div class="panel-h">Events <span class="meta" id="events-meta"></span></div>
+      <div class="scroll"><table id="events"></table></div>
     </div>
   </aside>
 </main>

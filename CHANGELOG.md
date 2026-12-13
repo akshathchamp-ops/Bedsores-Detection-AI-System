@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.1
+- Alerts and Position checks moved to the bottom row next to the pressure mat; Events moved to the side column.
+- Full screen mode (`P`): the camera view fills the whole screen with the position, turn timer and alerts on top. `P`, `Esc` or the Exit button goes back.
+- Screen guard is off by default, so no markers in the corners; `G` turns it on.
+
 ## 2.6.0
 - TV mode is the browser UI again: `start-tv.command` runs `derma-ui --hd --mat auto --mat-fallback`. `P` for full screen.
 - Follow zoom: the video zooms in on the person and follows them smoothly, with tracking brackets (`F`).

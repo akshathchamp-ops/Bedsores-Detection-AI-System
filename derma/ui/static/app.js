@@ -77,9 +77,9 @@ document.addEventListener("click", (e) => {
 });
 
 /* ---------- toggles and keys ---------- */
-const TOGGLES = { f: "l-follow", k: "l-skeleton", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror", a: "l-animals", g: "l-guard", h: "l-hands" };
+const TOGGLES = { f: "l-follow", k: "l-skeleton", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror", a: "l-animals", g: "l-guard-on", h: "l-hands" };
 const ON_CHANGE = {
-  "l-guard": (on) => { act("guard", { value: on }); adapt.reset(); layoutMarkers(); },
+  "l-guard-on": (on) => { act("guard", { value: on }); adapt.reset(); layoutMarkers(); },
   "l-hands": (on) => act("hands", { value: on }),
 };
 for (const id of Object.values(TOGGLES)) {
@@ -91,7 +91,7 @@ for (const id of Object.values(TOGGLES)) {
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input[type=number], input[type=text], select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k === "escape") return closeMenu();
+  if (k === "escape") { closeMenu(); if (document.body.classList.contains("fullview")) setFullview(false); return; }
   if (k === "s") act("scan");
   else if (k === "t") act("turn");
   else if (k === "p") togglePresent();
@@ -104,19 +104,27 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-/* ---------- present (full screen) ---------- */
-function togglePresent() {
-  const d = document;
-  if (d.fullscreenElement || d.webkitFullscreenElement) { (d.exitFullscreen || d.webkitExitFullscreen).call(d); return; }
-  const el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
-  if (req) { const r = req.call(el); if (r && r.catch) r.catch(() => {}); }
-}
-function onFullscreen() {
-  const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
-  document.body.classList.toggle("present", fs);
-  setText($("btn-present").firstChild, fs ? "Exit " : "Present ");
+/* ---------- full screen: the camera view fills the screen ---------- */
+const isFs = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+function setFullview(on) {
+  document.body.classList.toggle("fullview", on);
+  document.body.classList.toggle("present", on);
+  setText($("btn-present").firstChild, on ? "Exit full screen " : "Full screen ");
   requestAnimationFrame(layoutMarkers);
 }
+function togglePresent() {
+  const d = document, on = !d.body.classList.contains("fullview");
+  setFullview(on);
+  if (on && !isFs()) {
+    const el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (req) { const r = req.call(el); if (r && r.catch) r.catch(() => {}); }
+  } else if (!on && isFs()) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+}
+function onFullscreen() {
+  if (!isFs() && document.body.classList.contains("fullview")) setFullview(false);   // Esc left full screen
+  requestAnimationFrame(layoutMarkers);
+}
+$("btn-exit-full").onclick = (e) => { e.stopPropagation(); if (document.body.classList.contains("fullview")) togglePresent(); };
 document.addEventListener("fullscreenchange", onFullscreen);
 document.addEventListener("webkitfullscreenchange", onFullscreen);
 let idleTimer = 0;
@@ -416,7 +424,7 @@ fetch("/api/markers").then((r) => r.json()).then((m) => { MARKERS = m; layoutMar
 let mkSize = Number(localStorage.getItem("mk-size")) || 0;
 const mkDefault = () => Math.round(Math.min(innerWidth, innerHeight) * 0.085);
 const mkBounds = () => { const v = Math.min(innerWidth, innerHeight); return [Math.round(v * 0.06), Math.round(v * 0.15)]; };
-const guardOn = () => !!(S && S.screen && S.screen.available) && $("l-guard").checked;
+const guardOn = () => !!(S && S.screen && S.screen.available) && $("l-guard-on").checked;
 
 function layoutMarkers() {
   const on = guardOn() && !!MARKERS;
@@ -502,7 +510,7 @@ function renderTop() {
   setText($("btn-pause").firstChild, paused ? "Resume " : "Pause ");
 
   const sc = S.screen || {};
-  $("chip-screen").hidden = !sc.available;
+  $("chip-screen").hidden = !sc.available || !sc.enabled;
   $("tog-guard").hidden = !sc.available;
   if (sc.available) {
     const c = !sc.enabled ? ["", "Screen guard off"] : sc.active ? ["live", "Screen found · hidden"] : ["busy", "Looking for the screen"];
@@ -637,6 +645,9 @@ function renderAnimal() {
 
 function renderAlerts() {
   const w = S.warnings || [];
+  const p = S.posture || {};
+  const info = p.label && p.label !== "unknown" ? [`<div class="info">${esc(pname(p.label))} · ${p.turn_due ? "turn due now" : `turn in ${mins(p.until_turn)}`}</div>`] : [];
+  setHTML($("vp-alerts"), info.concat(w.slice(0, 3).map((x) => `<div>${esc(x)}</div>`)).join(""));
   setText($("alerts-meta"), w.length ? `${w.length} active` : "");
   setHTML($("alerts"), w.length ? w.map((x) => `<div class="alert-row">${esc(x)}</div>`).join("") : `<div class="empty">No alerts.</div>`);
 }
@@ -815,7 +826,7 @@ function syncToggles() {
   // the server starts with everything on; send the choices saved in this browser once per connection
   if (synced || !S) return;
   synced = true;
-  if (S.screen && S.screen.available && S.screen.enabled !== $("l-guard").checked) act("guard", { value: $("l-guard").checked });
+  if (S.screen && S.screen.available && S.screen.enabled !== $("l-guard-on").checked) act("guard", { value: $("l-guard-on").checked });
   if (S.hands && S.hands.state !== "off" && S.hands.enabled !== $("l-hands").checked) act("hands", { value: $("l-hands").checked });
   layoutMarkers();
   postLayout(true);

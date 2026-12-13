@@ -19,13 +19,13 @@ On a Mac, double-click **start.command** in the project folder. That's it.
 
 Projector only (no screen): double-click `start-projector.command`. The projector is the one display, the camera is used only to read your hand so the projection works like a touch screen, and the pressure mat shows demo values (`--mat sim`). Use `--mat auto` once the real mat is plugged in.
 
-TV: double-click `start-tv.command`. Derma opens in the browser on the main screen (the TV); press `P` for full screen. It reads the pressure mat over USB by itself (close the Arduino Serial Monitor first) and shows demo values, marked as such, until the mat sends data.
+TV: double-click `start-tv.command`. Derma opens in the browser on the main screen (the TV). Press `P` (or Full screen) to fill the screen with the camera view; `P` or `Esc` goes back to the dashboard. It reads the pressure mat over USB by itself (close the Arduino Serial Monitor first) and shows demo values, marked as such, until the mat sends data.
 
 - **Follow:** the picture zooms in on the person and follows them (`F` to turn off).
 - **Camera:** pick the camera from the menu at the top left of the video, or press `C` to go to the next one.
 - **Outline:** the person is always outlined: the pose model first, a YOLO person outline when the pose model loses them.
-- **Screen guard:** if the camera can see the TV, the picture would repeat inside itself forever. The four corner markers let Derma find the TV in the camera view and black out just that area; people standing in front of it stay visible, and the copy of you on the TV is ignored (`G` to turn off).
-- **Touch:** touch the TV, or point at it when the TV is out of view. Hold a pointing finger on a button for a moment, or pinch, to press it. An open hand moves the cursor but never presses (`H` to turn off).
+- **Screen guard (off by default, `G`):** if the camera can see the TV, the picture repeats inside itself forever. Turning it on shows four corner markers that let Derma find the TV in the camera view and black out just that area; people standing in front of it stay visible, and the copy of you on the TV is ignored.
+- **Touch:** point at the camera (or, with the screen guard on, touch the TV). Hold a pointing finger on a button for a moment, or pinch, to press it. An open hand moves the cursor but never presses (`H` to turn off).
 
 The first time takes a few minutes to set up. Then the browser opens with your camera, the body outline and the pressure points. To stop, close the Terminal window.
 
