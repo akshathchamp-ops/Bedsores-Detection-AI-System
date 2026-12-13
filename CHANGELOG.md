@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.2
+- Much faster: the camera and the AI run in separate threads, so the video goes to the browser at camera speed (up to 60 fps) while the AI analyses the newest frame. The camera is asked for 60 fps (`--fps`) at 1280x720 with a one-frame buffer, so no delay builds up.
+- 55 points on the person: the 33 points the pose model tracks (face, hands and feet included) plus the middle of each bone, the spine, the neck and the top of the head, with face, hand and foot lines.
+- The skeleton is smoothed in the browser and drawn at the screen's frame rate, so it moves fluidly even when the AI runs slower.
+- The fps chip shows video and AI rates. The panels refresh 10 times a second, the drawing every frame.
+- YOLO runs on the Mac GPU (mps) when it can, with the CPU as a fallback. The pose model looks for 1 person by default (`--poses 2` for more). `start-tv.command` no longer uses `--hd`.
+- Fixed the video panel overlapping the side column when the toolbar was wide.
+
 ## 2.6.1
 - Alerts and Position checks moved to the bottom row next to the pressure mat; Events moved to the side column.
 - Full screen mode (`P`): the camera view fills the whole screen with the position, turn timer and alerts on top. `P`, `Esc` or the Exit button goes back.

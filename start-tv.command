@@ -45,4 +45,4 @@ echo "Derma is starting in your browser. Press P (or click Present) for full scr
 echo "Pressure mat: plugged in by USB, found by itself. Close the Arduino Serial Monitor first."
 echo "Stop with Ctrl+C in this window."
 echo
-venv/bin/derma-ui --hd --mat auto --mat-fallback "$@" || fail "Derma stopped with an error. Send a screenshot of this window."
+venv/bin/derma-ui --mat auto --mat-fallback "$@" || fail "Derma stopped with an error. Send a screenshot of this window."

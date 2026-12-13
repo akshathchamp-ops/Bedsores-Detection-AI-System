@@ -70,25 +70,33 @@ class Runner(threading.Thread):
         self.cond = threading.Condition()
         self.jpeg: bytes | None = None
         self.state: dict = {"camera": {"state": "starting", "detail": "", "source": source_name}}
-        self.seq = 0
+        self.seq = 0                            # state updates
+        self.video_seq = 0                      # video frames
+        self.frame_cond = threading.Condition()     # camera thread -> analyzer
+        self.frame = None
+        self.frame_seq = 0
+        self.keep: np.ndarray | None = None     # what the screen blackout leaves visible (people, hands)
+        self.file_fps = 30.0
         self.paused = False
         self.running = True
         self.engine: Engine | None = None
         self.actions: list[dict] = []
-        self.fps = 0.0
+        self.fps = 0.0                          # camera frames per second
+        self.ai_fps = 0.0                       # analysed frames per second
 
     # --- publishing -----------------------------------------------------------
     def _publish(self, jpeg, state):
         with self.cond:
             if jpeg is not None:
                 self.jpeg = jpeg
+                self.video_seq += 1
             self.state = state
             self.seq += 1
             self.cond.notify_all()
 
     def _camera(self, st, detail=""):
         return {"state": st, "detail": detail, "source": self.source_name, "fps": round(self.fps, 1),
-                "paused": self.paused, "id": self.camera_id}
+                "ai_fps": round(self.ai_fps, 1), "paused": self.paused, "id": self.camera_id}
 
     def _extras(self, state: dict, now: float, people: list) -> dict:
         g, p = self.guard, self.pointer
@@ -149,19 +157,22 @@ class Runner(threading.Thread):
         return nxt
 
     # --- main loop --------------------------------------------------------------------
+    # Two threads: this one reads the camera and sends every frame to the browser as soon as
+    # it arrives (camera speed, up to 60 fps); the analyzer runs the AI on the newest frame
+    # and sends the state. A slow model never holds the video back.
     def run(self):
         try:
             self.engine = self.engine_factory()
         except Exception as e:  # model download or load failure
             self._error(f"Could not start the models: {e}")
             return
+        threading.Thread(target=self._analyze_loop, daemon=True, name="Analyzer").start()
         cap = self._open(self.camera_id)
         self.refresh_cameras(delay=2.0)
         last = time.time()
         frame = None
         is_file = not str(self.camera_id).isdigit() and self.find_cameras is not None
         while self.running:
-            self._apply_actions()
             if self.switch_to is not None:
                 new, self.switch_to = self.switch_to, None
                 if str(new) != str(self.camera_id) or cap is None:
@@ -184,20 +195,61 @@ class Runner(threading.Thread):
                     time.sleep(1.0)
                     continue
                 if is_file:
-                    time.sleep(max(0.0, 1 / 30 - (time.time() - last)))
+                    time.sleep(max(0.0, 1 / self.file_fps - (time.time() - last)))
             else:
-                time.sleep(0.05)
-            self._process(frame, last)
+                time.sleep(0.1)                     # paused: the same frame, a few times a second
+            with self.frame_cond:
+                self.frame, self.frame_seq = frame, self.frame_seq + 1
+                self.frame_cond.notify_all()
+            self._show(frame)
             now = time.time()
-            self.fps = 0.9 * self.fps + 0.1 * (1.0 / max(1e-3, now - last)) if self.fps else 1.0 / max(1e-3, now - last)
+            dt = max(1e-3, now - last)
+            self.fps = 0.9 * self.fps + 0.1 / dt if self.fps else 1.0 / dt
             last = now
         if cap is not None:
             cap.release()
+        with self.frame_cond:
+            self.frame_cond.notify_all()
         self.engine.close()
         if self.pointer is not None:
             self.pointer.running = False
 
-    def _process(self, frame, last):
+    def _show(self, frame):
+        """Black out the screen (with the newest keep-mask from the analyzer), encode, send."""
+        g, shown = self.guard, frame
+        if g is not None and g.active():
+            shown = g.apply(frame, self.keep)
+        if self.pointer is not None and self.pointer.enabled:
+            self.pointer.push(shown, GuardSnapshot(g))
+        ok, buf = cv2.imencode(".jpg", shown, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+        if ok:
+            with self.cond:
+                self.jpeg = buf.tobytes()
+                self.video_seq += 1
+                self.cond.notify_all()
+
+    def _analyze_loop(self):
+        seq, last = 0, time.time()
+        while self.running:
+            with self.frame_cond:
+                self.frame_cond.wait_for(lambda: self.frame_seq != seq or not self.running, timeout=0.5)
+                frame, new = self.frame, self.frame_seq
+            self._apply_actions()
+            if frame is None or new == seq or not self.running:
+                continue
+            seq = new
+            try:
+                self._process(frame)
+            except Exception as e:                  # keep the video going whatever the AI does
+                self.engine.log.write("session", f"Analysis error: {e}")
+                time.sleep(0.2)
+                continue
+            now = time.time()
+            dt = max(1e-3, now - last)
+            self.ai_fps = 0.9 * self.ai_fps + 0.1 / dt if self.ai_fps else 1.0 / dt
+            last = now
+
+    def _process(self, frame):
         now = time.time()
         eng, g = self.engine, self.guard
         fh, fw = frame.shape[:2]
@@ -219,19 +271,17 @@ class Runner(threading.Thread):
         if g is not None and eng.last_mask is None and keep_polys:
             g.track(max(keep_polys, key=lambda p: np.ptp(p[:, 0]) * np.ptp(p[:, 1])) * (fw, fh), now)
 
-        shown = frame
         if g is not None and g.active(now):
             lm = eng.last_landmarks
             hands = [] if lm is None else [lm[i, :2] for i in HAND_POINTS if lm[i, 3] >= 0.3]
-            shown = g.apply(frame, g.keep_mask(frame.shape, eng.last_mask, keep_polys, hands))
-        if self.pointer is not None and self.pointer.enabled:
-            self.pointer.push(shown, GuardSnapshot(g))
+            self.keep = g.keep_mask(frame.shape, eng.last_mask, keep_polys, hands)
+        else:
+            self.keep = None
 
-        ok, buf = cv2.imencode(".jpg", shown, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
         state = state_dict(st, eng)
         state["camera"] = self._camera("paused" if self.paused else "live")
         state["settings"] = {"turn_minutes": eng.monitor.interval, "px_per_cm": eng.px_per_cm}
-        self._publish(buf.tobytes() if ok else None, self._extras(state, now, people))
+        self._publish(None, self._extras(state, now, people))
 
     def _apply_actions(self):
         while self.actions:
@@ -341,12 +391,13 @@ def make_handler(runner: Runner):
             try:
                 while runner.running:
                     with runner.cond:
-                        runner.cond.wait_for(lambda: runner.seq != seq, timeout=2.0)
-                        seq, jpeg = runner.seq, runner.jpeg
+                        runner.cond.wait_for(lambda: runner.video_seq != seq, timeout=2.0)
+                        seq, jpeg = runner.video_seq, runner.jpeg
                     if jpeg is None:
                         continue
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                                      + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+                    self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -361,7 +412,7 @@ def make_handler(runner: Runner):
                     with runner.cond:
                         runner.cond.wait_for(lambda: runner.seq != seq, timeout=2.0)
                         seq, state = runner.seq, runner.state
-                    wait = 1 / 20 - (time.time() - last)
+                    wait = 1 / 30 - (time.time() - last)
                     if wait > 0:
                         time.sleep(wait)
                     last = time.time()
@@ -385,6 +436,7 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(prog="derma-ui", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--camera", default="0", help="camera index or a video file")
     p.add_argument("--hd", action="store_true", help="ask the camera for 1920x1080 instead of 1280x720")
+    p.add_argument("--fps", type=int, default=60, help="frames per second to ask the camera for")
     p.add_argument("--demo", nargs="?", const="normal", choices=["normal", "empty", "error"],
                    help="simulated patient instead of a camera")
     p.add_argument("--host", default="127.0.0.1")
@@ -404,7 +456,7 @@ def parse_args(argv=None):
     p.add_argument("--mat-fallback", action="store_true",
                    help="show demo pressure values until the mat sends real ones")
     p.add_argument("--pose-model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
-    p.add_argument("--poses", type=int, default=2, help="people the pose model looks for (the biggest real one is used)")
+    p.add_argument("--poses", type=int, default=1, help="people the pose model looks for (the biggest real one is used)")
     p.add_argument("--turn-minutes", type=float, default=120.0)
     p.add_argument("--px-per-cm", type=float, default=None)
     p.add_argument("--wound-site", action="append", default=[])
@@ -462,10 +514,12 @@ def build_runner(args) -> Runner:
             w, h = (1920, 1080) if args.hd else (1280, 720)
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+            cap.set(cv2.CAP_PROP_FPS, args.fps)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)     # newest frame, not one from a queue
         return cap
 
     guard = None if args.no_guard else ScreenGuard()
-    pointer = None if args.no_hands else HandPointer(True)
+    pointer = None if args.no_hands else HandPointer(True, interval=0.04)
     name = f"Camera {args.camera}" if args.camera.isdigit() else Path(args.camera).name
     return Runner(open_source, factory, name, camera_id=args.camera, guard=guard, pointer=pointer,
                   find_cameras=list_cameras)

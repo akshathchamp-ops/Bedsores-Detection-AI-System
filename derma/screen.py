@@ -234,12 +234,13 @@ class ScreenGuard:
 
     def apply(self, frame: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
         """A copy of the frame with the screen area black, people in front left as they are."""
-        if self.quad is None:
+        quad = self.quad                          # read once: the analyzer thread may replace it
+        if quad is None:
             return frame
         fh, fw = frame.shape[:2]
         hide = np.zeros((fh, fw), np.uint8)
-        cv2.fillConvexPoly(hide, np.round(self.quad).astype(np.int32), 255)
-        if keep is not None:
+        cv2.fillConvexPoly(hide, np.round(quad).astype(np.int32), 255)
+        if keep is not None and keep.shape == hide.shape:
             hide[keep > 0] = 0
         return cv2.bitwise_and(frame, frame, mask=cv2.bitwise_not(hide))
 

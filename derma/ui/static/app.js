@@ -13,6 +13,41 @@ const nextName = (p) => (p === "left lateral" || p === "right lateral") ? `${pna
 const KIND = { posture: "Position", scan: "Scan", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings", animal: "Animal", mat: "Mat" };
 const TISSUE = [["granulation", "#C2413B"], ["slough", "#E3B341"], ["necrotic", "#2B2B2B"], ["epithelial", "#E9A6B5"], ["other", "#CFCFC9"]];
 const SKELETON = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32]];
+// thin lines between the other tracked points: face, hands, feet
+const FINE = [[0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
+  [15, 17], [15, 19], [15, 21], [17, 19], [16, 18], [16, 20], [16, 22], [18, 20], [27, 31], [28, 32]];
+// smoothed landmarks: the AI sends a pose 15-30 times a second, the screen draws at 60
+let SL = null, SLseen = 0;
+function smoothPose(dt, now) {
+  const lm = S && S.landmarks;
+  if (!lm || lm.length < 33) { if (SL && now - SLseen > 400) SL = null; return; }
+  SLseen = now;
+  if (!SL || SL.length !== lm.length) { SL = lm.map((p) => [p[0], p[1], p[2]]); return; }
+  const a = 1 - Math.exp(-dt / 0.045);
+  for (let i = 0; i < lm.length; i++) {
+    const s = SL[i], p = lm[i];
+    if (Math.abs(p[0] - s[0]) > 0.15 || Math.abs(p[1] - s[1]) > 0.15) { s[0] = p[0]; s[1] = p[1]; }   // a jump: no sliding
+    else { s[0] += (p[0] - s[0]) * a; s[1] += (p[1] - s[1]) * a; }
+    s[2] += (p[2] - s[2]) * a;
+  }
+}
+// all the points drawn on the person: the 33 the pose model tracks, plus points worked out between them
+function bodyPoints(lm) {
+  const out = [], ok = (i) => lm[i][2] >= 0.5;
+  const mid = (a, b, t = 0.5) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, Math.min(a[2], b[2])];
+  for (let i = 0; i < 33; i++) if (ok(i)) out.push([lm[i][0], lm[i][1], i <= 10 || i >= 17 && i <= 22 || i >= 29 ? 1 : 0]);
+  for (const [a, b] of SKELETON) if (ok(a) && ok(b)) { const m = mid(lm[a], lm[b]); out.push([m[0], m[1], 2]); }
+  if (ok(11) && ok(12) && ok(23) && ok(24)) {
+    const neck = mid(lm[11], lm[12]), pelvis = mid(lm[23], lm[24]);
+    for (const t of [0.25, 0.5, 0.75]) { const m = mid(neck, pelvis, t); out.push([m[0], m[1], 3]); }
+    if (ok(0)) { const m = mid(neck, lm[0]); out.push([m[0], m[1], 3]); }
+  }
+  if (ok(7) && ok(8)) {
+    const head = mid(lm[7], lm[8]); out.push([head[0], head[1], 2]);
+    out.push([head[0], head[1] - Math.hypot(lm[7][0] - lm[8][0], lm[7][1] - lm[8][1]) * 0.75, 2]);   // top of the head
+  }
+  return out;
+}
 const RISK = (r) => r >= 1 ? "#DC2626" : r >= 0.6 ? "#D97706" : "#16A34A";
 const riskClass = (r) => r >= 1 ? "bad" : r >= 0.6 ? "warn" : "ok";
 
@@ -229,6 +264,7 @@ function tick(now) {
     if (!view.sbox) view.sbox = view.box.slice();
     for (let i = 0; i < 4; i++) view.sbox[i] += (view.box[i] - view.sbox[i]) * ab;
   } else view.sbox = null;
+  smoothPose(dt, now);
   const X = viewXform();
   const css = `${(X.tx + X.z * X.r.x).toFixed(2)},${(X.ty + X.z * X.r.y).toFixed(2)},${(X.z * X.r.w).toFixed(2)},${(X.z * X.r.h).toFixed(2)},${X.mirror}`;
   if (css !== lastImg) {
@@ -292,19 +328,26 @@ function draw(X) {
     mainDone = true;
   }
 
-  const lm = S.landmarks;
+  const lm = SL;
   if ($("l-skeleton").checked && lm) {
-    g.strokeStyle = "rgba(255,255,255,.75)"; g.lineWidth = 1.5;
-    for (const [a, b] of SKELETON) {
-      if (lm[a][2] < 0.5 || lm[b][2] < 0.5) continue;
-      g.beginPath(); g.moveTo(...P(lm[a][0], lm[a][1])); g.lineTo(...P(lm[b][0], lm[b][1])); g.stroke();
+    const line = (pairs) => { g.beginPath(); for (const [a, b] of pairs) { if (lm[a][2] < 0.5 || lm[b][2] < 0.5) continue; g.moveTo(...P(lm[a][0], lm[a][1])); g.lineTo(...P(lm[b][0], lm[b][1])); } g.stroke(); };
+    g.strokeStyle = "rgba(255,255,255,.45)"; g.lineWidth = 1; line(FINE);
+    g.strokeStyle = "rgba(255,255,255,.8)"; g.lineWidth = 1.75; line(SKELETON);
+    if (lm[11][2] >= 0.5 && lm[12][2] >= 0.5 && lm[23][2] >= 0.5 && lm[24][2] >= 0.5) {   // spine
+      const n = P((lm[11][0] + lm[12][0]) / 2, (lm[11][1] + lm[12][1]) / 2), q = P((lm[23][0] + lm[24][0]) / 2, (lm[23][1] + lm[24][1]) / 2);
+      g.beginPath(); g.moveTo(...n); g.lineTo(...q); if (lm[0][2] >= 0.5) { g.moveTo(...n); g.lineTo(...P(lm[0][0], lm[0][1])); } g.stroke();
     }
-    g.fillStyle = "#fff";
-    for (const i of [0, 11, 12, 13, 14, 23, 24, 25, 26, 27, 28]) {
-      if (lm[i][2] < 0.5) continue;
-      const [x, y] = P(lm[i][0], lm[i][1]); g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill();
+    const pts = bodyPoints(lm), R = [3.2, 2.2, 1.8, 2.2], C = ["#fff", "#E0E7FF", "#93C5FD", "#BFDBFE"];
+    for (let k = 0; k < 4; k++) {
+      g.fillStyle = C[k]; g.beginPath();
+      for (const p of pts) if (p[2] === k) { const [x, y] = P(p[0], p[1]); g.moveTo(x + R[k], y); g.arc(x, y, R[k], 0, 7); }
+      g.fill();
     }
-  }
+    g.strokeStyle = "#2563EB"; g.lineWidth = 1; g.beginPath();
+    for (const p of pts) if (p[2] === 0) { const [x, y] = P(p[0], p[1]); g.moveTo(x + R[0], y); g.arc(x, y, R[0], 0, 7); }
+    g.stroke();
+    view.points = pts.length;
+  } else view.points = 0;
   if ($("l-zones").checked && S.zones) {
     for (const zn of S.zones) {
       const [x, y] = P(zn.x, zn.y), c = RISK(zn.risk), R = 9;
@@ -506,7 +549,8 @@ function renderTop() {
   const live = cam.state === "live", paused = cam.state === "paused";
   chip($("chip-cam"), live ? "live" : cam.state === "error" ? "bad" : "warn",
     live ? cam.source : paused ? `${cam.source} paused` : cam.state === "error" ? "Camera error" : "Starting camera", cam.detail);
-  setText($("chip-fps"), cam.fps ? `${num(cam.fps, 1)} fps` : "-- fps");
+  setText($("chip-fps"), cam.fps ? `${Math.round(cam.fps)} fps` + (cam.ai_fps ? ` · AI ${Math.round(cam.ai_fps)}` : "") : "-- fps");
+  $("chip-fps").title = `Video ${num(cam.fps || 0, 1)} frames a second, AI ${num(cam.ai_fps || 0, 1)} a second, ${view.points || 0} points on the person`;
   setText($("btn-pause").firstChild, paused ? "Resume " : "Pause ");
 
   const sc = S.screen || {};
@@ -832,11 +876,16 @@ function syncToggles() {
   postLayout(true);
 }
 
+let lastPanels = 0;
 function render() {
   syncToggles();
-  renderTop(); renderViewport(); renderCams();
-  if (S.posture) { renderMetrics(); renderPosition(); renderAnimal(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderMat(); renderEvents(); }
+  renderTop();
   updateFollow();
+  const now = performance.now();
+  if (now - lastPanels < 100) return;       // the panels 10 times a second is plenty; the drawing runs every frame
+  lastPanels = now;
+  renderViewport(); renderCams();
+  if (S.posture) { renderMetrics(); renderPosition(); renderAnimal(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderMat(); renderEvents(); }
   if (S.screen && S.screen.available) adaptMarkers();
 }
 

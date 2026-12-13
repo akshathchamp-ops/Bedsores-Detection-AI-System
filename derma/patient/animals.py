@@ -135,6 +135,19 @@ def weights_path() -> str:
     return str(path)
 
 
+def _best_device() -> str:
+    """The Mac GPU (mps) or an NVIDIA GPU when there is one, else the CPU."""
+    try:
+        import torch
+        if torch.backends.mps.is_available():
+            return "mps"
+        if torch.cuda.is_available():
+            return "cuda:0"
+    except Exception:
+        pass
+    return "cpu"
+
+
 class AnimalDetector:
     """YOLO11n-seg: animals for the animal alerts, and people as a second outline that keeps
     working when the pose model loses the person (blanket, odd angle, half out of view)."""
@@ -146,10 +159,18 @@ class AnimalDetector:
         self.imgsz = imgsz
         self.classes = ([0] if people else []) + (list(COCO_ANIMALS) if animals else [])
         self.last_people: list[Animal] = []
+        self.device = _best_device()
 
     def __call__(self, bgr: np.ndarray) -> list[Animal]:
-        res = self.model.predict(bgr, conf=self.conf, imgsz=self.imgsz, classes=self.classes or None,
-                                 verbose=False)
+        try:
+            res = self.model.predict(bgr, conf=self.conf, imgsz=self.imgsz, classes=self.classes or None,
+                                     verbose=False, device=self.device)
+        except Exception:
+            if self.device == "cpu":
+                raise
+            self.device = "cpu"                   # the GPU path failed once: stay on the CPU
+            res = self.model.predict(bgr, conf=self.conf, imgsz=self.imgsz, classes=self.classes or None,
+                                     verbose=False, device="cpu")
         self.last_people = parse_people(res[0], bgr.shape) if 0 in self.classes else []
         return parse_results(res[0], bgr.shape)
 
@@ -160,7 +181,7 @@ class AnimalWorker:
     state: off | loading | ready | unavailable
     """
 
-    def __init__(self, enabled: bool, detector_factory=AnimalDetector, interval: float = 0.15):
+    def __init__(self, enabled: bool, detector_factory=AnimalDetector, interval: float = 0.25):
         self.lock = threading.Lock()
         self.frame = None
         self.animals: list[Animal] = []
