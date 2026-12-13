@@ -171,7 +171,7 @@ class Engine:
         self._animal_logged: str | None = None
         self._animal_list: list = []
         self.mat = mat or MatReader(None)
-        self.pressure = PressureModel(self.mat.w, self.mat.h)
+        self.pressure = PressureModel(self.mat.w, self.mat.h, lower_only=getattr(self.mat, "lower_only", True))
         self._mat_seq = -1
         self._mat_status = self.mat.status
         self.clock = clock
@@ -298,7 +298,8 @@ class Engine:
 
         seq, grid = self.mat.latest()
         if grid is not None and grid.shape != (self.pressure.h, self.pressure.w):
-            self.pressure = PressureModel(grid.shape[1], grid.shape[0])     # the mat turned out another size
+            self.pressure = PressureModel(grid.shape[1], grid.shape[0],     # the mat turned out another size
+                                          lower_only=getattr(self.mat, "lower_only", True))
         if grid is not None and seq != self._mat_seq:
             self._mat_seq = seq
             self.pressure.update(grid, now)
@@ -426,6 +427,9 @@ def _mat_state(s: FrameState, eng: Engine) -> dict:
         "regions": regions,
         "contact": _r(float((pm.grid > 0.05).mean()), 3) if has else None,
         "calibration": mat.calib.state() if hasattr(mat, "calib") else None,
+        "lower_only": pm.lower_only, "counted_from": pm.start,
+        "peak": _r(float(pm.grid[pm.start:].max(initial=0)), 3) if has else None,
+        "load_limit": eng.monitor.interval,
     }
 
 

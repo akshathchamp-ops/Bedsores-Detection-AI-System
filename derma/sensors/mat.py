@@ -332,6 +332,7 @@ class MatReader:
         self._status = "off" if (port is None and not simulate) else "connecting"
         self.detail = ""
         self.fmt = ""
+        self.lower_only = True                # count pressure from the hips down only
         self.calib = MatCalibrator()          # real frames
         self.sim_calib = MatCalibrator()      # demo frames (smoothing only)
         self.running = True
@@ -469,7 +470,8 @@ def region_table(w: int = 18, h: int = 18) -> list[tuple[str, np.ndarray]]:
             ("back of head", 0, 2, 0, 18), ("left shoulder blade", 2, 5, 0, 9),
             ("right shoulder blade", 2, 5, 9, 18), ("mid back", 5, 7, 0, 18), ("sacrum", 7, 10, 5, 13),
             ("left hip", 7, 10, 0, 5), ("right hip", 7, 10, 13, 18), ("left thigh", 10, 13, 0, 9),
-            ("right thigh", 10, 13, 9, 18), ("calves", 13, 15, 0, 18), ("left heel", 15, 18, 0, 9),
+            ("right thigh", 10, 13, 9, 18), ("left calf", 13, 15, 0, 9), ("right calf", 13, 15, 9, 18),
+            ("left heel", 15, 18, 0, 9),
             ("right heel", 15, 18, 9, 18)]:
         m = np.zeros((h, w), bool)
         m[sc(r0, h):sc(r1, h), sc(c0, w):sc(c1, w)] = True
@@ -484,7 +486,7 @@ ADVICE = {
     "shoulder": "Ease off this shoulder blade: bring the arm forward, pillow under the upper back.",
     "head": "Turn the head the other way on a soft pillow.",
     "thigh": "Change the leg position and put a pillow between the knees.",
-    "calves": "Support the full length of the calves, not one point.",
+    "calf": "Support the full length of the calves, not one point.",
     "mid back": "Small side tilt and smooth out wrinkled bedding under the back.",
 }
 
@@ -493,19 +495,35 @@ def advice_for(region: str) -> str:
     return next((v for k, v in ADVICE.items() if k in region), "Reposition to take weight off this area.")
 
 
+LOWER_REGIONS = ("sacrum", "left hip", "right hip", "left thigh", "right thigh", "left calf", "right calf",
+                 "left heel", "right heel")
+LOWER_FROM = 7 / 18          # the waist on the mat: rows above it (head, shoulders, back) are not counted
+
+
+def lower_start(h: int) -> int:
+    return int(round(LOWER_FROM * h))
+
+
 class PressureModel:
-    """Minutes under pressure per cell and per region."""
+    """Minutes under pressure per cell and per region.
+
+    lower_only: count only the lower body (sacrum and hips down to the heels), where most bedsores form.
+    The rows above the waist are still shown on the map but never build up load or alerts."""
 
     def __init__(self, w: int = 18, h: int = 18, threshold: float = 0.35, recovery: float = 2.0,
-                 max_gap_s: float = 5.0):
+                 max_gap_s: float = 5.0, lower_only: bool = True):
         self.w, self.h = w, h
+        self.lower_only = lower_only
+        self.start = lower_start(h) if lower_only else 0
+        self.counted = np.zeros((h, w), bool)
+        self.counted[self.start:] = True
         self.max_gap_s = max_gap_s      # a longer gap between frames (mat unplugged) is not counted
         self.threshold = threshold
         self.release = threshold * 0.8   # hysteresis: a cell stays "on" until it drops below this
         self.on = np.zeros((h, w), bool)
         self.recovery = recovery
         self.load = np.zeros((h, w), np.float32)      # minutes
-        self.regions = region_table(w, h)
+        self.regions = [(n, m) for n, m in region_table(w, h) if not lower_only or n in LOWER_REGIONS]
         self.last_t: float | None = None
         self.grid = np.zeros((h, w), np.float32)
 
@@ -516,6 +534,8 @@ class PressureModel:
         if self.on.shape != grid.shape:
             self.on = np.zeros(grid.shape, bool)
         on = self.on = np.where(self.on, grid >= self.release, grid >= self.threshold)
+        if self.counted.shape == grid.shape:
+            on = on & self.counted
         self.load = np.where(on, self.load + dt_min, np.maximum(0, self.load - dt_min * self.recovery))
 
     def summary(self, limit_min: float) -> list[dict]:

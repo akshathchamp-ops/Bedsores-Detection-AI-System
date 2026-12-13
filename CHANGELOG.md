@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.8.0
+- Pressure mat panel under the video, much bigger: the bed seen from above (head left, feet right), a smooth live heat map with a body outline, the hottest spot marked with its value, each zone outlined in its colour, a card per zone (level and minutes under pressure, the longest one pulsing), highest pressure, longest under pressure and a 2-minute history.
+- Only the lower body counts: sacrum, hips, thighs, calves and heels. Head, shoulders and back are still shown on the map but never build up load or alerts (`--mat-whole-body` to count everything). Calves are split into left and right.
+- Nurse alarm keeps the computer's volume as it is (no more turning it up to full), and stops sounding the moment it is stopped.
+- Voice: say "help" to call the nurse and "stop" to stop the alarm. Runs offline on the computer's microphone (Vosk, only those two words); the voice model (about 40 MB) downloads on the first run. Optional browser fallback in Settings. `--no-voice` to turn it off.
+- Wave both hands at the camera to stop the alarm (one-hand wave still calls the nurse). The Stop button stays for the nurse.
+
 ## 2.7.0
 - Simpler screen: a big video, and next to it only what matters at a glance (Call nurse, position and turn timer, alerts, pressure mat). One status at the top says "All good" or what needs doing. Display options, patient settings, measurements, system status and the log are under Settings (`O`).
 - Call nurse button: a loud siren and a spoken "Bedsore pain alert" until someone presses Stop. On a Mac the computer itself sounds it (volume to full while it runs, put back after), so it works even when the browser blocks sound. The screen flashes red on every open page. Waving an open hand at the camera also calls the nurse (can be switched off in Settings). `N` key.

@@ -77,6 +77,8 @@ class HandPointer:
         self.running = True
         self.interval = interval
         self._prev: tuple[float, float] | None = None
+        self.palms: list[dict] = []             # every hand in view: palm position and open or not
+        self.palms_at = 0.0
         self._pinch = False
         if enabled:
             threading.Thread(target=self._loop, args=(tracker_factory,), daemon=True, name="HandPointer").start()
@@ -90,6 +92,12 @@ class HandPointer:
             if self.pointer is not None and time.time() - self.seen_at > 0.4:
                 self.pointer = None
             return None if self.pointer is None else dict(self.pointer)
+
+    def latest_palms(self) -> dict | None:
+        with self.lock:
+            if not self.palms or time.time() - self.palms_at > 0.4:
+                return None
+            return {"t": round(self.palms_at, 3), "hands": [dict(h) for h in self.palms]}
 
     def _loop(self, factory):
         try:
@@ -117,15 +125,27 @@ class HandPointer:
             except Exception as e:
                 self.state, self.detail = "unavailable", str(e)
                 return
+            palms = palm_list(hands, f.shape)
             p = pick_pointer(hands, f.shape, g, prev=self._prev, was_pinch=self._pinch)
             if p is not None:
                 self._prev, self._pinch = (p["cx"], p["cy"]), p["pinch"]
                 p["t"] = round(time.time(), 3)
             with self.lock:
+                self.palms, self.palms_at = palms, time.time()
                 if p is not None:
                     self.pointer, self.seen_at = p, time.time()
             if self.interval:
                 time.sleep(self.interval)
+
+
+def palm_list(hands, shape) -> list[dict]:
+    """Every hand: palm centre (0..1 of the camera picture) and whether it is an open hand."""
+    fh, fw = shape[:2]
+    out = []
+    for hand in hands or []:
+        palm = np.asarray(hand, np.float64)[[0, 5, 9, 13, 17], :2].mean(axis=0)
+        out.append({"px": round(float(palm[0] / fw), 4), "py": round(float(palm[1] / fh), 4), "open": is_open(hand)})
+    return sorted(out, key=lambda h: h["px"])
 
 
 def pick_pointer(hands, shape, guard, prev=None, was_pinch: bool = False) -> dict | None:

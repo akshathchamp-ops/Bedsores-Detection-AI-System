@@ -15,6 +15,7 @@
   <div class="status">
     <span class="chip" id="chip-cam"><i class="dot"></i><span>Starting camera</span></span>
     <span class="chip" id="chip-mat"><i class="dot"></i><span>Mat</span></span>
+    <span class="chip" id="chip-voice" hidden><i class="dot"></i><span>Voice</span><i class="lvl-meter" id="voice-lvl"></i></span>
   </div>
   <div class="actions">
     <button class="btn" id="btn-turn" title="Press after turning the patient: the turn timer starts again">Patient turned <kbd>T</kbd></button>
@@ -45,12 +46,29 @@
       <div class="vp-zoom mono" id="vp-zoom" hidden></div>
       <div class="vp-msg" id="vp-msg"><b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span></div>
     </div>
+    <div class="panel mat" id="mat-panel">
+      <div class="panel-h">
+        <span>Pressure mat <span class="meta" id="mat-meta"></span></span>
+        <span class="row"><span class="seg" id="mat-mode"><button data-m="pressure" class="on">Pressure now</button><button data-m="load">Time under pressure</button></span>
+        <button class="btn small" id="btn-mat-zero" title="Sets every sensor to 0 right now. Use it with nobody on the mat.">Zero</button></span>
+      </div>
+      <div class="mat-b" id="mat">
+        <div class="bed"><canvas id="heat"></canvas><div class="mat-empty" id="mat-empty" hidden></div></div>
+        <div class="mzones" id="mat-zones"></div>
+        <div class="mstats">
+          <div class="mstat"><span class="k">Highest pressure</span><span class="v" id="ms-peak">--</span><span class="s" id="ms-where"></span></div>
+          <div class="mstat"><span class="k">Longest under pressure</span><span class="v" id="ms-long">--</span><span class="s" id="ms-long-where"></span></div>
+          <div class="mstat"><span class="k">Last 2 minutes</span><canvas id="ms-spark"></canvas></div>
+          <div class="mat-note" id="mat-note"></div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <aside class="side">
     <button class="nurse" id="btn-nurse" title="Sounds a loud alarm: Bedsore pain alert (N)">
       <svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.6L4.3 16a.7.7 0 0 0 .6 1h14.2a.7.7 0 0 0 .6-1L18 12.6V9a6 6 0 0 0-6-6Zm-2.2 15.5a2.3 2.3 0 0 0 4.4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-      <span><b>Call nurse</b><small id="nurse-sub">Bedsore pain? Press here, or wave at the camera</small></span>
+      <span><b>Call nurse</b><small id="nurse-sub">Bedsore pain? Press here, say "help", or wave at the camera</small></span>
       <i class="wave" id="wave-meter"></i>
     </button>
 
@@ -63,13 +81,6 @@
     <div class="panel" id="alerts-panel">
       <div class="panel-h">Alerts <span class="meta" id="alerts-meta"></span></div>
       <div class="panel-b" id="alerts"></div>
-    </div>
-
-    <div class="panel mat">
-      <div class="panel-h"><span>Pressure mat <span class="meta" id="mat-meta"></span></span>
-        <span class="row"><span class="seg" id="mat-mode"><button data-m="pressure" class="on">Now</button><button data-m="load">Time</button></span>
-        <button class="btn small" id="btn-mat-zero" title="Sets every sensor to 0 right now. Use it with nobody on the mat.">Zero</button></span></div>
-      <div class="mat-b" id="mat"></div>
     </div>
 
     <div class="panel" id="wound-panel" hidden>
@@ -97,7 +108,8 @@
         <label class="tog"><input type="checkbox" id="l-labels"> Names on pressure spots <kbd>L</kbd></label>
         <label class="tog"><input type="checkbox" id="l-mirror"> Mirror picture <kbd>M</kbd></label>
         <label class="tog" id="tog-hands" hidden><input type="checkbox" id="l-hands" checked> Hand control (point and hold) <kbd>H</kbd></label>
-        <label class="tog"><input type="checkbox" id="l-wave" checked> Wave at the camera to call the nurse</label>
+        <label class="tog"><input type="checkbox" id="l-wave" checked> Wave at the camera to call the nurse (both hands to stop)</label>
+        <label class="tog"><input type="checkbox" id="l-voice-web"> Voice in this browser if the computer's microphone can't be used (Chrome sends the audio to Google)</label>
         <label class="tog" id="tog-guard" hidden title="Shows markers in the corners so the camera can find this screen and black it out"><input type="checkbox" id="l-guard-on"> Screen guard (camera sees this screen) <kbd>G</kbd></label>
       </div>
     </section>
@@ -144,6 +156,8 @@
     <div class="alarm-icon">!</div>
     <h1>Bedsore pain alert</h1>
     <p id="alarm-time">Nurse called</p>
+    <div class="alarm-how">Say <b>"stop"</b> or <b>wave both hands</b> to stop the alarm</div>
+    <div class="wave2" id="wave2"><i></i></div>
     <button class="btn stop" id="btn-nurse-stop">Stop alarm · nurse is here</button>
     <p class="alarm-note" id="alarm-note"></p>
   </div>

@@ -1,7 +1,7 @@
 """Nurse alarm: loud sound and a spoken "Bedsore pain alert" until someone stops it.
 
-On a Mac the computer itself plays it (afplay + say), with the volume turned up to full while the
-alarm runs and put back afterwards, so it is heard even when the browser blocks sound.
+On a Mac the computer itself plays it (afplay + say) at whatever volume the computer is set to:
+the volume is never changed. It is heard even when the browser blocks sound.
 Elsewhere spd-say / espeak / paplay are used if installed; the page also plays a siren.
 """
 
@@ -13,15 +13,22 @@ import subprocess
 import threading
 import time
 
-MESSAGE = "Bedsore pain alert. Nurse needed."
+MESSAGE = "Bedsore pain alert. Nurse needed."      # no "help" or "stop": the microphone listens for those
 MAC_SOUNDS = ("/System/Library/Sounds/Sosumi.aiff", "/System/Library/Sounds/Funk.aiff")
 
 
-def _run(cmd, timeout=8.0):
+def _run(cmd, timeout=8.0, owner=None):
+    """Play one sound; owner._proc lets stop() cut it off at once."""
     try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return
+    if owner is not None:
+        owner._proc = proc
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 
 class Alarm:
@@ -31,7 +38,7 @@ class Alarm:
         self.count = 0                          # times the alarm was started this session
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._volume: str | None = None
+        self._proc = None
         self.mac = platform.system() == "Darwin"
         self.player = player                    # tests pass a fake: player(kind) per sound
         self.voice = player is not None or (self.mac and shutil.which("say") is not None) \
@@ -56,6 +63,9 @@ class Alarm:
             return
         self.active = False
         self._stop.set()
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()                    # silence now, not after the sentence
 
     # --- sound ----------------------------------------------------------------------
     def _play(self, kind: str):
@@ -64,44 +74,24 @@ class Alarm:
             return
         if self.mac:
             if kind == "tone":
-                _run(["afplay", "-v", "2", MAC_SOUNDS[0]])
+                _run(["afplay", MAC_SOUNDS[0]], owner=self)          # the computer's own volume, unchanged
             else:
-                _run(["say", "-r", "170", MESSAGE])
+                _run(["say", "-r", "170", MESSAGE], owner=self)
             return
         if kind == "speak":
             for c in ("spd-say", "espeak-ng", "espeak"):
                 if shutil.which(c):
-                    _run([c, "-w", MESSAGE] if c == "spd-say" else [c, MESSAGE])
+                    _run([c, "-w", MESSAGE] if c == "spd-say" else [c, MESSAGE], owner=self)
                     return
         elif shutil.which("paplay"):
-            _run(["paplay", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"])
-
-    def _loud(self):
-        if not self.mac or self.player is not None:
-            return
-        try:
-            out = subprocess.run(["osascript", "-e", "output volume of (get volume settings)"],
-                                 capture_output=True, text=True, timeout=3)
-            self._volume = out.stdout.strip() or None
-            _run(["osascript", "-e", "set volume output volume 100 without output muted"], 3)
-        except (OSError, subprocess.TimeoutExpired):
-            self._volume = None
-
-    def _restore(self):
-        if self._volume and self._volume.isdigit():
-            _run(["osascript", "-e", f"set volume output volume {self._volume}"], 3)
-        self._volume = None
+            _run(["paplay", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"], owner=self)
 
     def _loop(self):
-        self._loud()
-        try:
-            while not self._stop.is_set():
-                for _ in range(2):
-                    if self._stop.is_set():
-                        break
-                    self._play("tone")
-                if not self._stop.is_set():
-                    self._play("speak")
-                self._stop.wait(0.3)
-        finally:
-            self._restore()
+        while not self._stop.is_set():
+            for _ in range(2):
+                if self._stop.is_set():
+                    break
+                self._play("tone")
+            if not self._stop.is_set():
+                self._play("speak")
+            self._stop.wait(0.3)

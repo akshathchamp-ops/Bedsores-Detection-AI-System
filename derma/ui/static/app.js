@@ -106,7 +106,7 @@ $("btn-close-settings").onclick = () => setDrawer(false);
 $("scrim").onclick = () => setDrawer(false);
 $("btn-mat-zero").onclick = () => act("mat_zero");
 $("btn-nurse").onclick = () => callNurse("button");
-$("btn-nurse-stop").onclick = () => act("nurse", { value: false });
+$("btn-nurse-stop").onclick = () => stopNurse("button");
 function setDrawer(on) { $("drawer").hidden = !on; $("scrim").hidden = !on; }
 $("btn-site").onclick = () => { const v = $("in-site").value; if (v) act("add_site", { site: v }); };
 $("in-turn").onchange = (e) => act("settings", { turn_minutes: Number(e.target.value) });
@@ -279,6 +279,7 @@ function tick(now) {
   $("vp-zoom").hidden = !zoomed;
   if (zoomed) setText($("vp-zoom"), `Following · ${X.z.toFixed(1)}×`);
   draw(X);
+  drawMat(dt);
   stepHand(now, dt);
   requestAnimationFrame(tick);
 }
@@ -471,6 +472,7 @@ const label = (el) => (el.querySelector("b") || el).innerText.split("\n")[0].rep
 function stepHand(now, dt) {
   const box = $("hand"), p = S && S.pointer;
   stepWave(p, now);
+  stepWave2(now);
   if (!p || !sseOk || !$("l-hands").checked) {
     if (hand.on) { box.hidden = true; hand.on = false; setHover(null); hand.fx.reset(); hand.fy.reset(); }
     hand.el = null; hand.pinch = false;
@@ -515,20 +517,53 @@ function stepHand(now, dt) {
 /* ---------- wave at the camera to call the nurse ---------- */
 const WAVES = 3;                              // direction changes needed within 2 seconds
 const wave = { hist: [], lastT: 0, rev: 0, cool: 0, seen: 0 };
+function reversals(hist, amp = 0.04) {
+  if (!hist.length) return 0;
+  let dir = 0, ext = hist[0][1], rev = 0;
+  for (const [, x] of hist) {
+    if (!dir) { if (Math.abs(x - ext) > amp) { dir = Math.sign(x - ext); ext = x; } continue; }
+    if ((x - ext) * dir > 0) ext = x;
+    else if (Math.abs(x - ext) > amp) { rev++; dir = -dir; ext = x; }
+  }
+  return rev;
+}
+// both hands open and waving while the alarm sounds: stop it
+const WAVES2 = 2;
+const wave2 = { L: [], R: [], lastT: 0, seen: 0, prog: 0 };
+function stepWave2(now) {
+  const pl = S && S.palms, alarm = S && S.nurse && S.nurse.active;
+  const two = pl && pl.hands.length >= 2 ? [pl.hands[0], pl.hands[pl.hands.length - 1]] : null;
+  if (!alarm || !two || !two[0].open || !two[1].open || Math.abs(two[1].px - two[0].px) < 0.08) {
+    if (now - wave2.seen > 500) { wave2.L = []; wave2.R = []; wave2.prog = 0; }
+  } else if (pl.t !== wave2.lastT) {
+    wave2.lastT = pl.t; wave2.seen = now;
+    wave2.L.push([now, two[0].px]); wave2.R.push([now, two[1].px]);
+    for (const h of [wave2.L, wave2.R]) while (h.length && now - h[0][0] > 2500) h.shift();
+    const r = Math.min(reversals(wave2.L, 0.035), reversals(wave2.R, 0.035));
+    wave2.prog = Math.min(1, r / WAVES2);
+    if (r >= WAVES2) {
+      wave2.L = []; wave2.R = []; wave2.prog = 0;
+      stopNurse("both hands waved");
+    }
+  }
+  $("wave2").style.setProperty("--w", wave2.prog.toFixed(2));
+}
+function stopNurse(source) {
+  nurseStopped = performance.now(); nurseAsked = 0;
+  wave.cool = performance.now() + 8000;        // the same waving must not call the nurse again
+  act("nurse", { value: false, source });
+  renderAlarm();
+}
 function stepWave(p, now) {
-  const on = p && p.open && $("l-wave").checked && !(S.nurse && S.nurse.active) && now > wave.cool;
+  const twoHands = S && S.palms && S.palms.hands.length >= 2;
+  const on = p && p.open && !twoHands && $("l-wave").checked && !(S.nurse && S.nurse.active) && now > wave.cool;
   if (!on) {
     if (now - wave.seen > 500) { wave.hist = []; wave.rev = 0; }
   } else if (p.t !== wave.lastT) {
     wave.lastT = p.t; wave.seen = now;
     wave.hist.push([now, p.px ?? p.cx]);
     while (wave.hist.length && now - wave.hist[0][0] > 2000) wave.hist.shift();
-    let dir = 0, ext = wave.hist[0][1], rev = 0;
-    for (const [, x] of wave.hist) {
-      if (!dir) { if (Math.abs(x - ext) > 0.04) { dir = Math.sign(x - ext); ext = x; } continue; }
-      if ((x - ext) * dir > 0) ext = x;
-      else if (Math.abs(x - ext) > 0.04) { rev++; dir = -dir; ext = x; }
-    }
+    const rev = reversals(wave.hist);
     wave.rev = rev;
     if (rev >= WAVES) { wave.cool = now + 8000; wave.hist = []; wave.rev = 0; callNurse("wave"); }
   }
@@ -577,7 +612,6 @@ function callNurse(source) {
   act("nurse", { value: true, source });
   renderAlarm();
 }
-$("btn-nurse-stop").addEventListener("click", () => { nurseStopped = performance.now(); nurseAsked = 0; renderAlarm(); });
 function renderAlarm() {
   const n = (S && S.nurse) || {}, now = performance.now();
   const on = (!!n.active && now - nurseStopped > 2000) || (nurseAsked && now - nurseAsked < 2000);
@@ -592,6 +626,7 @@ function renderAlarm() {
     const u = new SpeechSynthesisUtterance("Bedsore pain alert. Nurse needed."); u.volume = 1; u.rate = 0.95;
     speechSynthesis.speak(u);
   }
+  if (n.active) wave.cool = Math.max(wave.cool, now + 4000);
   const muted = !audio.ctx || audio.ctx.state !== "running";
   setText($("alarm-note"), muted ? (n.server_sound ? "The alarm is sounding on the Derma computer. Touch this screen to sound it here too."
     : "Touch this screen to turn the sound on.") : "");
@@ -695,9 +730,47 @@ function renderPill() {
   setText(el.querySelector("span"), c[1]);
 }
 
+function renderVoice() {
+  const v = S.voice || {}, web = webVoice.on;
+  const shown = v.state && v.state !== "off" || web;
+  $("chip-voice").hidden = !shown;
+  if (!shown) return;
+  const c = web ? ["live", "Listening in this browser: say help"]
+    : v.state === "listening" ? [v.detail ? "warn" : "live", v.heard && v.heard_ago < 5 ? `Heard "${v.heard}"` : "Listening: say help"]
+    : v.state === "loading" ? ["busy", "Microphone starting"] : ["bad", "Voice off"];
+  chip($("chip-voice"), c[0], c[1], v.detail || (v.device ? `Microphone: ${v.device}. Say "help" to call the nurse, "stop" to stop the alarm.` : c[1]));
+  $("voice-lvl").style.setProperty("--v", Math.min(1, (v.level || 0) * 3).toFixed(2));
+  $("voice-lvl").hidden = web || v.state !== "listening";
+  webVoice.want(v.state === "unavailable" && $("l-voice-web").checked);
+}
+
+// fallback when the computer's own microphone listener can't run: the browser's speech recognition
+const webVoice = {
+  rec: null, on: false, wanted: false,
+  want(on) {
+    if (on === this.wanted) return;
+    this.wanted = on;
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!on || !SR) { if (this.rec) { this.rec.onend = null; this.rec.stop(); this.rec = null; } this.on = false; return; }
+    const rec = this.rec = new SR();
+    rec.continuous = true; rec.interimResults = false; rec.lang = "en-US";
+    rec.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript.toLowerCase();
+        if (/\bhelp\b/.test(t)) callNurse('said "help"');
+        else if (/\bstop\b/.test(t) && S.nurse && S.nurse.active) stopNurse('said "stop"');
+      }
+    };
+    rec.onstart = () => { this.on = true; };
+    rec.onend = () => { this.on = false; if (this.wanted && this.rec === rec) setTimeout(() => { try { rec.start(); } catch (e) { /* busy */ } }, 300); };
+    try { rec.start(); } catch (e) { /* needs a click first */ }
+  },
+};
+
 function renderTop() {
   const cam = S.camera || {};
   renderPill();
+  renderVoice();
   const live = cam.state === "live", paused = cam.state === "paused";
   chip($("chip-cam"), live ? "live" : cam.state === "error" ? "bad" : "warn",
     live ? cam.source : paused ? `${cam.source} paused` : cam.state === "error" ? "Camera error" : "Starting camera", cam.detail);
@@ -937,7 +1010,7 @@ function renderSession() {
 let matMode = localStorage.getItem("mat-mode") || "pressure";
 $("mat-mode").onclick = (e) => {
   const b = e.target.closest("button[data-m]"); if (!b) return;
-  matMode = b.dataset.m; localStorage.setItem("mat-mode", matMode); $("mat")._h = null; renderMat();
+  matMode = b.dataset.m; localStorage.setItem("mat-mode", matMode); matView.grid = null; renderMat();
 };
 const HEAT = [[0, [244, 243, 238]], [0.25, [252, 211, 77]], [0.5, [249, 115, 22]], [0.75, [220, 38, 38]], [1, [127, 29, 29]]];
 function heatColor(v) {
@@ -950,58 +1023,162 @@ function heatColor(v) {
   }
   return HEAT[HEAT.length - 1][1];
 }
-const LEVEL = (v) => v >= 0.66 ? ["bad", "High"] : v >= 0.35 ? ["warn", "Medium"] : v >= 0.06 ? ["ok", "Low"] : ["", "None"];
+const LEVEL = (v) => v >= 0.66 ? ["bad", "High"] : v >= 0.35 ? ["warn", "Medium"] : v >= 0.06 ? ["ok", "Low"] : ["none", "None"];
+const ZONE_ORDER = ["left hip", "sacrum", "right hip", "left thigh", "left calf", "right thigh", "left heel", "right calf", "right heel"];
+const NICE = { "sacrum": "Sacrum (tailbone)" };
+const matView = { grid: null, load: null, hist: [], histT: 0 };
+
 function renderMat() {
   for (const b of $("mat-mode").children) b.classList.toggle("on", b.dataset.m === matMode);
   const m = S.mat || {}, demo = m.status === "simulated" && m.fallback;
-  setText($("mat-meta"), m.status === "live" ? "live" : demo ? "demo values" : m.status === "simulated" ? "simulator" : "");
+  setText($("mat-meta"), (m.lower_only === false ? "whole body" : "hips to heels") + (m.status === "live" ? " · live" : demo ? " · demo values" : m.status === "simulated" ? " · simulator" : ""));
   $("btn-mat-zero").hidden = m.status !== "live";
-  const el = $("mat");
+  const cal = m.calibration || {};
+  $("btn-mat-zero").title = `Sets every sensor to 0 right now. Use it with nobody on the mat.${cal.gain > 1.05 ? ` Weak mat: values x${cal.gain}.` : ""}`;
+  const empty = $("mat-empty");
   if (!m.grid) {
     const msg = {
       off: "<b>Pressure mat off</b>Restart without --mat off to read the mat.",
       connecting: `<b>Connecting to the mat</b>${esc(m.detail || "Looking for the USB port.")}`,
       disconnected: `<b>Mat not connected</b>${esc(m.detail || "")} Plug the mat into a USB port; it connects by itself.`,
     }[m.status] || "<b>Waiting for the mat</b>";
-    setHTML(el, `<div class="empty">${msg}</div>`);
+    empty.hidden = false; setHTML(empty, msg);
+    setHTML($("mat-zones"), ""); setText($("ms-peak"), "--"); setText($("ms-where"), ""); setText($("ms-long"), "--"); setText($("ms-long-where"), "");
+    matView.grid = null;
     return;
   }
-  if (!el.querySelector("canvas")) {
-    el.innerHTML = `<div class="heat"><canvas id="heat"></canvas><div class="scale"><span id="heat-lo">0</span><i></i><span id="heat-hi">max</span></div></div>
-      <div class="mat-regions"><div class="mat-note" id="mat-note"></div><div id="mat-table"></div></div>`;
-    el._h = null;
-  }
-  const cal = m.calibration || {};
+  empty.hidden = true;
   setText($("mat-note"), demo ? `Demo values until the mat sends data. ${m.detail || ""}` : "");
-  $("btn-mat-zero").title = `Sets every sensor to 0 right now. Use it with nobody on the mat.${cal.gain > 1.05 ? ` Weak mat: values x${cal.gain}.` : ""}`;
-  const limit = (S.posture && S.posture.interval) || 120;
-  const cells = matMode === "load" ? m.load.map((r) => r.map((v) => v / limit)) : m.grid;
-  const size = 150;
-  const cv = $("heat"), dpr = window.devicePixelRatio || 1;
-  const cw = Math.round(size * m.w / Math.max(m.w, m.h)), ch = Math.round(size * m.h / Math.max(m.w, m.h));
-  if (cv.width !== cw * dpr || cv.height !== ch * dpr) { cv.width = cw * dpr; cv.height = ch * dpr; cv.style.width = cw + "px"; cv.style.height = ch + "px"; }
-  const off = document.createElement("canvas"); off.width = m.w; off.height = m.h;
-  const og = off.getContext("2d"), img = og.createImageData(m.w, m.h);
-  cells.forEach((row, y) => row.forEach((v, x) => { const c = heatColor(v), i = (y * m.w + x) * 4; img.data.set([c[0], c[1], c[2], 255], i); }));
+  const limit = m.load_limit || (S.posture && S.posture.interval) || 120;
+  const regions = new Map((m.regions || []).map((r) => [r.name, r]));
+  const names = ZONE_ORDER.filter((n) => regions.has(n)).concat([...regions.keys()].filter((n) => !ZONE_ORDER.includes(n)));
+  const longest = [...regions.values()].reduce((a, r) => (!a || r.load_min > a.load_min ? r : a), null);
+  setHTML($("mat-zones"), names.slice(0, 12).map((n) => {
+    const r = regions.get(n), [c, t] = r.risk >= 1 ? ["bad", "Too long"] : LEVEL(r.peak);
+    const tc = r.risk >= 1 ? "bad" : r.risk >= 0.75 ? "warn" : "ok";
+    return `<div class="mz ${c} ${r.risk >= 0.75 && r === longest ? "long" : ""}">
+      <span class="n">${esc(NICE[n] || n.charAt(0).toUpperCase() + n.slice(1))}</span>
+      <span class="l">${t}</span>
+      <div class="bar ${tc}"><i style="width:${Math.min(100, r.risk * 100).toFixed(0)}%"></i></div>
+      <span class="t">${Math.round(r.load_min)} / ${Math.round(limit)} min</span></div>`;
+  }).join(""));
+  const hottest = [...regions.values()].reduce((a, r) => (!a || r.peak > a.peak ? r : a), null);
+  const pk = m.peak ?? (hottest ? hottest.peak : 0);
+  setText($("ms-peak"), `${Math.round(pk * 20) * 5}%`);
+  setText($("ms-where"), hottest && pk >= 0.06 ? `${LEVEL(pk)[1]} · ${hottest.name}` : "Nothing pressing");
+  setText($("ms-long"), longest && longest.load_min >= 1 ? mins(longest.load_min) : "0 min");
+  setText($("ms-long-where"), longest && longest.load_min >= 1 ? `${longest.name} · turn at ${Math.round(limit)} min` : "");
+  const now = performance.now();
+  if (now - matView.histT > 1000) {                 // one point a second, 2 minutes
+    matView.histT = now; matView.hist.push(pk);
+    if (matView.hist.length > 120) matView.hist.shift();
+    drawSpark();
+  }
+}
+
+function drawSpark() {
+  const cv = $("ms-spark"), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W) return;
+  if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  const g = cv.getContext("2d"), h = matView.hist;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  g.strokeStyle = "#ECEBE6"; g.lineWidth = 1;
+  for (const v of [0.35, 0.66]) { g.beginPath(); g.moveTo(0, H - v * (H - 4) - 2); g.lineTo(W, H - v * (H - 4) - 2); g.stroke(); }
+  if (h.length < 2) return;
+  const X = (i) => W - (h.length - 1 - i) * (W / 119), Y = (v) => H - v * (H - 4) - 2;
+  const grad = g.createLinearGradient(0, H, 0, 0);
+  grad.addColorStop(0, "#16A34A"); grad.addColorStop(0.45, "#D97706"); grad.addColorStop(0.8, "#DC2626");
+  g.beginPath(); h.forEach((v, i) => (i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))));
+  g.strokeStyle = grad; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+}
+
+// the bed seen from above, head on the left: drawn every animation frame, easing toward the newest values
+const matOff = document.createElement("canvas");
+function drawMat(dt) {
+  const m = S && S.mat;
+  if (!m || !m.grid) return;
+  const src = matMode === "load" ? m.load.map((r) => r.map((v) => v / (m.load_limit || 120))) : m.grid;
+  if (!matView.grid || matView.grid.length !== src.length || matView.grid[0].length !== src[0].length) matView.grid = src.map((r) => r.slice());
+  const a = 1 - Math.exp(-dt / 0.12);
+  for (let y = 0; y < src.length; y++) for (let x = 0; x < src[y].length; x++) matView.grid[y][x] += (src[y][x] - matView.grid[y][x]) * a;
+  const cv = $("heat"), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const rows = m.h, cols = m.w, from = m.counted_from || 0;
+  // mat rows (head -> feet) run left -> right; mat columns run top -> bottom
+  if (matOff.width !== rows || matOff.height !== cols) { matOff.width = rows; matOff.height = cols; }
+  const og = matOff.getContext("2d"), img = og.createImageData(rows, cols);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const v = matView.grid[r][c], col = heatColor(v), i = (c * rows + r) * 4;
+    img.data[i] = col[0]; img.data[i + 1] = col[1]; img.data[i + 2] = col[2]; img.data[i + 3] = 255;
+  }
   og.putImageData(img, 0, 0);
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  // a bed is long: stretch the mat to fill the box (up to 2.6x longer than wide)
+  const pad = 10;
+  let sy = (H - 2 * pad) / cols, sx = Math.min((W - 2 * pad) / rows, sy * 2.6 * cols / rows);
+  const s = Math.min(sx, sy), bw = sx * rows, bh = sy * cols;
+  const ox = (W - bw) / 2, oy = (H - bh) / 2;
+  const P = (r, c) => [ox + r * sx, oy + c * sy];
+  g.save();
+  g.beginPath(); g.roundRect ? g.roundRect(ox, oy, bw, bh, 10) : g.rect(ox, oy, bw, bh); g.clip();
   g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
-  g.drawImage(off, 0, 0, cw, ch);
-  const sx = cw / m.w, sy = ch / m.h, worst = m.regions[0];
-  if (worst && worst.risk >= 0.75) {
-    const [x0, y0, x1, y1] = worst.box;
-    g.strokeStyle = "#111"; g.lineWidth = 2; g.setLineDash([4, 3]); g.strokeRect(x0 * sx + 1, y0 * sy + 1, (x1 - x0) * sx - 2, (y1 - y0) * sy - 2); g.setLineDash([]);
+  g.filter = `blur(${Math.max(2, s * 0.35).toFixed(1)}px)`;
+  g.drawImage(matOff, ox - sx * 0.5, oy - sy * 0.5, bw + sx, bh + sy);
+  g.filter = "none";
+  // body outline lying on the mat, in 18x18 mat units
+  const U = (r, c) => P(r * rows / 18, c * cols / 18);
+  const rr = (r0, c0, r1, c1, rad) => { const [x0, y0] = U(r0, c0), [x1, y1] = U(r1, c1); g.beginPath(); g.roundRect ? g.roundRect(x0, y0, x1 - x0, y1 - y0, rad) : g.rect(x0, y0, x1 - x0, y1 - y0); g.stroke(); };
+  g.strokeStyle = "rgba(17,17,17,.2)"; g.lineWidth = 1.5;
+  const [hx, hy] = U(1.3, 9);
+  g.beginPath(); g.ellipse(hx, hy, 1.1 * sx * rows / 18, 1.7 * sy * cols / 18, 0, 0, 7); g.stroke();
+  rr(2.6, 4.2, 10.4, 13.8, 14);                 // torso and hips
+  rr(10.2, 4.8, 17.6, 8.6, 10);                 // legs
+  rr(10.2, 9.4, 17.6, 13.2, 10);
+  // upper body: shown, not counted
+  if (from > 0) {
+    const [x1] = P(from, 0);
+    g.fillStyle = "rgba(250,249,246,.8)"; g.fillRect(ox, oy, x1 - ox, bh);
+    g.strokeStyle = "rgba(17,17,17,.08)"; g.lineWidth = 1;
+    for (let k = -bh; k < x1 - ox; k += 9) { g.beginPath(); g.moveTo(ox + k, oy + bh); g.lineTo(ox + k + bh, oy); g.stroke(); }
+    g.strokeStyle = "rgba(17,17,17,.35)"; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(x1, oy); g.lineTo(x1, oy + bh); g.stroke(); g.setLineDash([]);
+    g.save(); g.translate(ox + (x1 - ox) / 2, oy + bh / 2); g.rotate(-Math.PI / 2);
+    g.font = "600 11px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.45)"; g.textAlign = "center";
+    g.fillText("HEAD · UPPER BODY", 0, -4); g.font = "400 10px Geist, sans-serif"; g.fillText("not counted", 0, 9); g.restore();
   }
-  g.font = "500 9px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.55)"; g.fillText("HEAD", 4, 10);
-  setText($("heat-lo"), matMode === "load" ? "0 min" : "none");
-  setText($("heat-hi"), matMode === "load" ? `${Math.round(limit)} min` : "high");
-  // the most loaded spots in words; levels are stable (the server smooths), times in whole minutes
-  const top = m.regions.filter((r) => r.peak >= 0.06 || r.load_min >= 1).slice(0, 4);
-  setHTML($("mat-table"), top.length ? top.map((r) => {
-    const [c, t] = r.risk >= 1 ? ["bad", "Too long"] : LEVEL(r.peak);
-    return `<div class="lvl"><span class="n">${esc(r.name)}${r.load_min >= 1 ? ` <span class="faint">${Math.round(r.load_min)} min</span>` : ""}</span><span class="tag ${c}">${t}</span></div>`;
-  }).join("") : `<div class="empty">No pressure on the mat</div>`);
+  // lower zones
+  const longest = (m.regions || []).reduce((a, r) => (!a || r.load_min > a.load_min ? r : a), null);
+  g.font = "600 10.5px Geist, sans-serif"; g.textAlign = "left";
+  for (const r of m.regions || []) {
+    const [c0, r0, c1, r1] = r.box, [x0, y0] = P(r0, c0), [x1, y1] = P(r1, c1);
+    const [lc] = r.risk >= 1 ? ["bad"] : LEVEL(r.peak);
+    const col = { bad: "#B91C1C", warn: "#B45309", ok: "rgba(21,128,61,.75)", none: "rgba(17,17,17,.18)" }[lc];
+    const pulse = r === longest && r.risk >= 0.75 ? 0.5 + 0.5 * Math.sin(performance.now() / 220) : 0;
+    g.strokeStyle = col; g.lineWidth = lc === "none" ? 1 : 1.6 + pulse * 2;
+    g.beginPath(); g.roundRect ? g.roundRect(x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4, 5) : g.rect(x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4); g.stroke();
+    if (x1 - x0 > 46 && y1 - y0 > 20) {
+      g.fillStyle = "rgba(17,17,17,.62)";
+      g.fillText(r.name.replace("left ", "L ").replace("right ", "R "), x0 + 6, y0 + 14);
+    }
+  }
+  // the hottest counted spot
+  let best = 0, br = -1, bc = -1;
+  for (let r = from; r < rows; r++) for (let c = 0; c < cols; c++) if (matView.grid[r][c] > best) { best = matView.grid[r][c]; br = r; bc = c; }
+  if (best >= 0.06 && matMode === "pressure") {
+    const [x, y] = P(br + 0.5, bc + 0.5), R = Math.max(7, s * 0.9);
+    g.strokeStyle = "#fff"; g.lineWidth = 2.5; g.beginPath(); g.arc(x, y, R, 0, 7); g.stroke();
+    g.strokeStyle = "#111"; g.lineWidth = 1.2; g.beginPath(); g.arc(x, y, R, 0, 7); g.stroke();
+    const txt = `${Math.round(best * 20) * 5}%`;
+    g.font = "700 12px Geist, sans-serif";
+    const tw = g.measureText(txt).width + 10, tx = clamp(x + s, ox + 2, ox + bw - tw - 2), ty = clamp(y - s - 18, oy + 2, oy + bh - 20);
+    g.fillStyle = "rgba(17,17,17,.82)"; g.beginPath(); g.roundRect ? g.roundRect(tx, ty, tw, 18, 4) : g.rect(tx, ty, tw, 18); g.fill();
+    g.fillStyle = "#fff"; g.fillText(txt, tx + 5, ty + 13);
+  }
+  g.restore();
+  g.font = "600 10px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.45)"; g.textAlign = "right";
+  g.fillText("FEET →", ox + bw - 6, oy + bh - 6); g.textAlign = "left";
 }
 
 function renderEvents() {

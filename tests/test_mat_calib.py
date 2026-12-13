@@ -79,7 +79,7 @@ def test_load_does_not_flicker_on_and_off_at_the_threshold():
     vals = [0.36, 0.33, 0.36, 0.32, 0.37, 0.31]
     for i, v in enumerate(vals):
         pm.update(np.full((4, 4), v, np.float32), now=i * 1.0)
-    assert abs(pm.load[0, 0] - 5 / 60) < 1e-4    # counted the whole time once it went over
+    assert abs(pm.load[3, 0] - 5 / 60) < 1e-4    # counted the whole time once it went over
 
 
 def test_alarm_starts_and_stops():
@@ -92,3 +92,28 @@ def test_alarm_starts_and_stops():
     a.stop()
     assert not a.state()["active"] and a.count == 1
     assert "tone" in played and "speak" in played
+
+
+def test_only_the_lower_body_counts():
+    pm = PressureModel(max_gap_s=600)
+    g = np.zeros((18, 18), np.float32)
+    g[3, 3] = 0.9                                # left shoulder blade: shown, not counted
+    g[16, 3] = 0.9                               # left heel: counted
+    for i in range(61):
+        pm.update(g, i * 60.0)
+    names = [r["name"] for r in pm.summary(120)]
+    assert "left shoulder blade" not in names and "back of head" not in names
+    assert pm.load[3, 3] == 0 and pm.load[16, 3] > 59
+    assert pm.summary(120)[0]["name"] == "left heel"
+    whole = PressureModel(lower_only=False)
+    assert "back of head" in [n for n, _ in whole.regions]
+
+
+def test_alarm_stop_cuts_the_sound_off():
+    import time
+    a = Alarm(player=lambda kind: time.sleep(0.05))
+    a.start()
+    time.sleep(0.1)
+    a.stop()
+    time.sleep(0.15)
+    assert not a._thread.is_alive()

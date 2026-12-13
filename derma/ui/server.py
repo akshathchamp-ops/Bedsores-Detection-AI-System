@@ -36,6 +36,7 @@ from ..patient.animals import AnimalDetector, AnimalWorker
 from ..screen import QUIET, ScreenGuard, marker_bits, marker_png
 from ..sensors.mat import MatReader
 from .alarm import Alarm
+from .voice import VoiceCommands
 from .cameras import camera_names, list_cameras
 from .pointer import GuardSnapshot, HandPointer
 
@@ -53,7 +54,8 @@ class Runner(threading.Thread):
 
     def __init__(self, open_source, engine_factory, source_name: str, jpeg_quality: int = 80,
                  camera_id: str | None = None, guard: ScreenGuard | None = None,
-                 pointer: HandPointer | None = None, find_cameras=None, loop_files: bool = True):
+                 pointer: HandPointer | None = None, find_cameras=None, loop_files: bool = True,
+                 voice: bool = False):
         super().__init__(daemon=True)
         self.open_source = open_source          # open_source(camera_id) -> cv2.VideoCapture-like
         self.engine_factory = engine_factory
@@ -85,6 +87,9 @@ class Runner(threading.Thread):
         self.fps = 0.0                          # camera frames per second
         self.ai_fps = 0.0                       # analysed frames per second
         self.alarm = Alarm()
+        # "help" calls the nurse, "stop" stops the alarm (handled with the other actions)
+        self.voice = VoiceCommands(voice, lambda w: self.actions.append(
+            {"action": "nurse", "value": w == "help", "source": f'said "{w}"'}))
 
     # --- publishing -----------------------------------------------------------
     def _publish(self, jpeg, state):
@@ -109,6 +114,8 @@ class Runner(threading.Thread):
         state["pointer"] = p.latest() if p is not None and p.enabled else None
         state["people"] = people
         state["nurse"] = self.alarm.state()
+        state["voice"] = self.voice.state_dict()
+        state["palms"] = p.latest_palms() if p is not None and p.enabled else None
         state["cameras"] = {"items": self.cameras, "names": self.camera_names, "busy": self.cameras_busy,
                             "current": self.camera_id}
         return state
@@ -215,6 +222,7 @@ class Runner(threading.Thread):
             self.frame_cond.notify_all()
         self.engine.close()
         self.alarm.stop()
+        self.voice.running = False
         if self.pointer is not None:
             self.pointer.running = False
 
@@ -334,7 +342,7 @@ class Runner(threading.Thread):
                 elif not on and self.alarm.active:
                     secs = time.time() - self.alarm.since
                     self.alarm.stop()
-                    eng.log.write("alert", f"Nurse alert answered after {secs:.0f} s")
+                    eng.log.write("alert", f"Nurse alert stopped after {secs:.0f} s ({a.get('source') or 'button'})")
             elif kind == "mat_zero":
                 eng.mat.calib.zero_now()
                 eng.log.write("mat", "Mat zeroed: every sensor now reads 0 with this load")
@@ -463,12 +471,15 @@ def parse_args(argv=None):
     p.add_argument("--no-people", action="store_true", help="skip the YOLO person outline (backup to the pose model)")
     p.add_argument("--no-guard", action="store_true", help="do not look for the screen in the camera view")
     p.add_argument("--no-hands", action="store_true", help="no hand pointer (touch the screen / point at it)")
+    p.add_argument("--no-voice", action="store_true", help="do not listen to the microphone for \"help\" and \"stop\"")
     p.add_argument("--mat", default="auto",
                    help="pressure mat serial port, 'auto' to find it, 'sim' for the simulator, 'off' to disable")
     p.add_argument("--mat-baud", type=int, default=115200)
     p.add_argument("--mat-protocol", choices=["auto", "binary", "ascii"], default="auto")
     p.add_argument("--mat-size", default="18x18", help="sensor columns x rows")
     p.add_argument("--mat-flip", action="store_true", help="the mat's head end is at the last row")
+    p.add_argument("--mat-whole-body", action="store_true",
+                   help="count pressure on the whole mat (default: only the lower body, hips to heels)")
     p.add_argument("--mat-fallback", action="store_true",
                    help="show demo pressure values until the mat sends real ones")
     p.add_argument("--pose-model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
@@ -487,10 +498,13 @@ def _size(text: str) -> tuple[int, int]:
 
 def build_mat(args) -> MatReader:
     if args.mat == "off":
-        return MatReader(None, size=_size(args.mat_size))
-    return MatReader(None if args.mat == "sim" else args.mat, args.mat_baud, args.mat_protocol,
-                     _size(args.mat_size), simulate=args.mat == "sim", flip=args.mat_flip,
-                     fallback=getattr(args, "mat_fallback", False))
+        m = MatReader(None, size=_size(args.mat_size))
+    else:
+        m = MatReader(None if args.mat == "sim" else args.mat, args.mat_baud, args.mat_protocol,
+                      _size(args.mat_size), simulate=args.mat == "sim", flip=args.mat_flip,
+                      fallback=getattr(args, "mat_fallback", False))
+    m.lower_only = not getattr(args, "mat_whole_body", False)
+    return m
 
 
 def build_runner(args) -> Runner:
@@ -538,7 +552,7 @@ def build_runner(args) -> Runner:
     pointer = None if args.no_hands else HandPointer(True, interval=0.04)
     name = f"Camera {args.camera}" if args.camera.isdigit() else Path(args.camera).name
     return Runner(open_source, factory, name, camera_id=args.camera, guard=guard, pointer=pointer,
-                  find_cameras=list_cameras)
+                  find_cameras=list_cameras, voice=not args.no_voice)
 
 
 def main(argv=None):

@@ -37,12 +37,15 @@ STAMP="$(shasum pyproject.toml 2>/dev/null || sha1sum pyproject.toml)"
 if [ "$STAMP" != "$(cat venv/.installed 2>/dev/null)" ]; then
   venv/bin/python -m pip install -q --upgrade pip
   venv/bin/python -m pip install -q -e ".[yolo]" || fail "Install failed. Send a screenshot of this window."
+  # voice commands ("help" / "stop"): optional, Derma runs without them if this fails
+  venv/bin/python -m pip install -q -e ".[yolo,voice]" || echo "Voice commands could not be installed; everything else works."
   echo "$STAMP" > venv/.installed
 fi
 
 echo
 echo "Derma is starting in your browser. Press P (or click Present) for full screen on the TV."
 echo "Pressure mat: plugged in by USB, found by itself. Close the Arduino Serial Monitor first."
+echo "Say \"help\" to call the nurse, \"stop\" to stop the alarm (allow Terminal to use the microphone)."
 echo "Stop with Ctrl+C in this window."
 echo
 venv/bin/derma-ui --mat auto --mat-fallback "$@" || fail "Derma stopped with an error. Send a screenshot of this window."
