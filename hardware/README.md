@@ -4,35 +4,37 @@
 
 | | |
 |---|---|
-| ![exploded](renders/exploded.png) | ![back](renders/back.png) |
+| ![straight](renders/straight.png) | ![exploded](renders/exploded.png) |
+| ![back](renders/back.png) | |
 
-Two parts to print, both in `stl/`:
+210 × 181 × 200 mm. One flat front with the screen flush in it and an even 2 cm border, large rounded corners, plain sides and no screws on the outside. The front holds on with 8 magnets and lines up on 4 pins. Air comes in through the recessed base and leaves through the hole grids on the back and top.
 
-| File | Size (mm) | Print it |
+## Print
+
+| File | Size (mm) | Orientation |
 |---|---|---|
-| `derma_body.stl` | 227 × 165 × 229 | back wall on the bed, open front facing up |
-| `derma_front_cover.stl` | 227 × 16 × 229 | flat, outside face up |
+| `stl/derma_body.stl` | 210 × 165 × 200 | back on the bed, open front facing up |
+| `stl/derma_front_cover.stl` | 210 × 20 × 194 | front face on the bed (smoothest finish) |
 
-Both fit a 256 mm bed (Bambu X1/P1, Prusa XL, etc.). PLA or PETG, 0.2 mm layers, 3 walls, 15 % infill. Supports only under the Arduino standoffs.
+PLA or PETG, 0.2 mm layers, 3 walls, 15 % infill. Supports only under the Arduino standoffs. For a cleaner look, sand and spray the front with filler primer, then satin white or silver.
 
-## What goes inside
+## Parts
 
-- **Bottom:** the dock, with the Mac mini (M4) on top of it. Rails lift the dock for air, low guides hold the stack in place. Back windows for the Mac mini ports and the dock cable, a front slot for the dock's front ports.
-- **Middle:** Arduino Uno on a deck with M3 standoffs; USB and power face the back window.
-- **Top:** shelf for the projector and camera, behind the projection hole (42 mm) and camera hole (22 mm).
-- **Front cover:** pocket for the 7" display with its 2 cm bezel (194 × 127 mm module), a 3 mm lip in front, and a raised frame so the screen stands out.
-- Vents on the floor, top, sides and back. 10 M3 screws hold the cover to the body.
+- GeeekPi 7" 1024×600 capacitive touch display (169 × 100 mm, sits flush; fix it to the 4 mm ledge with VHB tape)
+- Mac mini (M4) on its dock
+- Arduino Uno (M3 screws into the standoffs)
+- Small projector on the top shelf, lens behind the 42 mm window; webcam lens behind the 8 mm camera dot
+- 16 × disc magnets 8 × 3 mm (8 in the body rim, 8 in the front, check the poles before gluing)
 
 ## Measure before printing
 
-Open `enclosure.py` and check the numbers at the top against your parts:
+The numbers at the top of `enclosure.py` come from listings. Check them against your parts:
 
-- `DOCK_H`: height of the dock under the Mac mini (set to 26 mm)
-- `DISP_T`: thickness of the display module (set to 10 mm)
-- `PROJ_D`, `CAM_D`: lens hole sizes
-- `ACTIVE_W`, `ACTIVE_H`, `BEZEL`: display size
+- `DISP_W`, `DISP_H`, `DISP_T`: display outline and thickness (169 × 100 × 12 mm)
+- `DOCK_H`: dock height under the Mac mini (26 mm)
+- `PROJ_D`: projection window (42 mm), and the projector's lens height above its base (22 mm in `LENS_Z`)
 
-Then rebuild:
+Rebuild after changing them:
 
 ```bash
 pip install manifold3d numpy
