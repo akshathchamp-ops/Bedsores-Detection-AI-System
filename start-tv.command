@@ -40,5 +40,9 @@ if [ "$STAMP" != "$(cat venv/.installed 2>/dev/null)" ]; then
   echo "$STAMP" > venv/.installed
 fi
 
-echo "Derma on the TV. Main screen: camera. TV: Derma. Hold a fingertip on a button to press it. Press x to mirror, q to quit."
-venv/bin/derma --tv --mat sim "$@" || fail "Derma stopped with an error. Send a screenshot of this window."
+echo
+echo "Derma is starting in your browser. Press P (or click Present) for full screen on the TV."
+echo "Pressure mat: plugged in by USB, found by itself. Close the Arduino Serial Monitor first."
+echo "Stop with Ctrl+C in this window."
+echo
+venv/bin/derma-ui --hd --mat auto --mat-fallback "$@" || fail "Derma stopped with an error. Send a screenshot of this window."

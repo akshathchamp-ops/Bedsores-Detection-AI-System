@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.0
+- TV mode is the browser UI again: `start-tv.command` runs `derma-ui --hd --mat auto --mat-fallback`. `P` for full screen.
+- Follow zoom: the video zooms in on the person and follows them smoothly, with tracking brackets (`F`).
+- Camera picker in the video toolbar; `C` switches to the next camera without restarting.
+- The person is always outlined: MediaPipe pose outline first, YOLO person outline as a backup, other people in a lighter line.
+- Screen guard: corner ArUco markers let the camera find the screen showing Derma; that area is blacked out in the video to stop the endless picture-in-picture, people in front of it stay visible, and the copy of a person, dog or horse on the screen is ignored. The marker size adapts to how far away the screen is (`G`).
+- Touch: the fingertip is mapped onto the page through the screen's homography, so touching the TV presses buttons. Pointing finger + hold, or pinch, to press; an open hand never presses (`H`).
+- Pressure mat: `--mat-protocol auto` (now the default) works out binary frames of common sizes, a frame per text line, or a row per line, at the usual baud rates, with 0..255 / 0..1023 / 0..4095 values. Clear messages when the port is busy or sends nothing readable. `--mat-fallback` shows demo values until real data arrives.
+
 ## 2.5.0
 - Pressure mat in `derma-ui`: reads the 18x18 mat over USB serial (same protocol as derma_v2: binary `0xAA 0x55` + 324 bytes + checksum, or one CSV line per frame), finds the port by itself and reconnects when plugged back in.
 - Live pressure heatmap and "time loaded" map with body regions (head, shoulder blades, sacrum, hips, thighs, calves, heels), per-region peak, minutes under pressure and risk.

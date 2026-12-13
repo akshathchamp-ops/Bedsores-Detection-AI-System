@@ -1,9 +1,14 @@
 """derma-ui: live camera, AI and outlines in the browser. No projector needed.
 
     derma-ui                      camera 0, opens http://127.0.0.1:8765
-    derma-ui --camera 1           another camera
+    derma-ui --camera 1           another camera (or switch cameras on the page)
+    derma-ui --hd                 ask the camera for 1920x1080 (sharper follow-zoom)
     derma-ui --no-wound           posture and outlines only (no YOLO / Gemma)
     derma-ui --demo               simulated patient, no camera (scenarios: normal, empty, error)
+
+Screen guard: when the camera can see the screen that shows this page, the page's corner
+markers are found and that area is blacked out in the video (no endless picture-in-picture),
+people standing in front of it stay visible, and touching the screen works like a touchscreen.
 
 Only the Python standard library is used for serving: the video is an MJPEG stream,
 the state is a Server-Sent Events stream, actions are small JSON POSTs.
@@ -15,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import re
 import tempfile
 import threading
 import time
@@ -26,21 +32,41 @@ import cv2
 import numpy as np
 
 from ..engine import Engine, WoundWorker, state_dict
-from ..patient.animals import AnimalWorker
+from ..patient.animals import AnimalDetector, AnimalWorker
+from ..screen import QUIET, ScreenGuard, marker_bits, marker_png
 from ..sensors.mat import MatReader
+from .cameras import camera_names, list_cameras
+from .pointer import GuardSnapshot, HandPointer
 
 STATIC = Path(__file__).resolve().parent / "static"
+HAND_POINTS = (15, 16, 17, 18, 19, 20, 21, 22)       # pose landmarks: wrists, pinkies, index fingers, thumbs
+
+
+def _corners(box) -> np.ndarray:
+    x1, y1, x2, y2 = box
+    return np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], np.float32)
 
 
 class Runner(threading.Thread):
     """Reads frames, runs the engine, keeps the latest JPEG and state for the HTTP handlers."""
 
-    def __init__(self, open_source, engine_factory, source_name: str, jpeg_quality: int = 80):
+    def __init__(self, open_source, engine_factory, source_name: str, jpeg_quality: int = 80,
+                 camera_id: str | None = None, guard: ScreenGuard | None = None,
+                 pointer: HandPointer | None = None, find_cameras=None, loop_files: bool = True):
         super().__init__(daemon=True)
-        self.open_source = open_source
+        self.open_source = open_source          # open_source(camera_id) -> cv2.VideoCapture-like
         self.engine_factory = engine_factory
         self.source_name = source_name
+        self.camera_id = camera_id
         self.quality = jpeg_quality
+        self.guard = guard
+        self.pointer = pointer
+        self.find_cameras = find_cameras        # find_cameras(current_id) -> [{"id", "label", "size"}]
+        self.loop_files = loop_files
+        self.cameras: list[dict] = [{"id": camera_id, "label": source_name, "size": None}] if camera_id else []
+        self.camera_names: list[str] = []
+        self.cameras_busy = False
+        self.switch_to: str | None = None
         self.cond = threading.Condition()
         self.jpeg: bytes | None = None
         self.state: dict = {"camera": {"state": "starting", "detail": "", "source": source_name}}
@@ -51,6 +77,7 @@ class Runner(threading.Thread):
         self.actions: list[dict] = []
         self.fps = 0.0
 
+    # --- publishing -----------------------------------------------------------
     def _publish(self, jpeg, state):
         with self.cond:
             if jpeg is not None:
@@ -61,43 +88,150 @@ class Runner(threading.Thread):
 
     def _camera(self, st, detail=""):
         return {"state": st, "detail": detail, "source": self.source_name, "fps": round(self.fps, 1),
-                "paused": self.paused}
+                "paused": self.paused, "id": self.camera_id}
 
+    def _extras(self, state: dict, now: float, people: list) -> dict:
+        g, p = self.guard, self.pointer
+        state["screen"] = dict(g.state(now), available=True) if g is not None else \
+            {"available": False, "enabled": False, "active": False, "quad": None}
+        state["hands"] = {"state": p.state, "detail": p.detail, "enabled": p.enabled} if p is not None else \
+            {"state": "off", "detail": "", "enabled": False}
+        state["pointer"] = p.latest() if p is not None and p.enabled else None
+        state["people"] = people
+        state["cameras"] = {"items": self.cameras, "names": self.camera_names, "busy": self.cameras_busy,
+                            "current": self.camera_id}
+        return state
+
+    def _error(self, detail: str):
+        self._publish(None, self._extras({"camera": self._camera("error", detail)}, time.time(), []))
+
+    # --- cameras --------------------------------------------------------------------
+    def _open(self, cam_id):
+        cap = self.open_source(cam_id)
+        if cap is not None and not cap.isOpened():
+            cap.release()
+            cap = None
+        return cap
+
+    def refresh_cameras(self, delay: float = 0.0):
+        if self.find_cameras is None or self.cameras_busy:
+            return
+        self.cameras_busy = True
+
+        def work():
+            try:
+                time.sleep(delay)
+                self.cameras = self.find_cameras(self.camera_id)
+                if not self.camera_names:
+                    self.camera_names = camera_names()
+            except Exception:
+                pass
+            finally:
+                self.cameras_busy = False
+        threading.Thread(target=work, daemon=True, name="CameraList").start()
+
+    def _label(self, cam_id: str) -> str:
+        return f"Camera {cam_id}" if str(cam_id).isdigit() else Path(str(cam_id)).name
+
+    def _switch(self, cap, new_id):
+        """Open camera new_id; on failure go back to the current one."""
+        if cap is not None:
+            cap.release()
+        nxt = self._open(new_id)
+        if nxt is None:
+            time.sleep(0.3)
+            nxt = self._open(new_id)            # macOS sometimes needs a second try right after a release
+        if nxt is None:
+            self.engine.log.write("session", f"Could not open {self._label(new_id)}; staying on {self.source_name}")
+            return self._open(self.camera_id)
+        self.camera_id, self.source_name = str(new_id), self._label(new_id)
+        self.engine.log.write("session", f"Switched to {self.source_name}")
+        return nxt
+
+    # --- main loop --------------------------------------------------------------------
     def run(self):
         try:
             self.engine = self.engine_factory()
         except Exception as e:  # model download or load failure
-            self._publish(None, {"camera": self._camera("error", f"Could not start the models: {e}")})
+            self._error(f"Could not start the models: {e}")
             return
-        cap = self.open_source()
-        if cap is None or not cap.isOpened():
-            self._publish(None, {"camera": self._camera(
-                "error", f"Could not open {self.source_name}. On a Mac: System Settings > Privacy & Security "
-                         f"> Camera, allow Terminal. Or try --camera 1.")})
-            return
+        cap = self._open(self.camera_id)
+        self.refresh_cameras(delay=2.0)
         last = time.time()
         frame = None
+        is_file = not str(self.camera_id).isdigit() and self.find_cameras is not None
         while self.running:
             self._apply_actions()
+            if self.switch_to is not None:
+                new, self.switch_to = self.switch_to, None
+                if str(new) != str(self.camera_id) or cap is None:
+                    cap, frame = self._switch(cap, new), None
+                    is_file = not str(self.camera_id).isdigit() and self.find_cameras is not None
+            if cap is None:
+                self._error(f"Could not open {self.source_name}. On a Mac: System Settings > Privacy & Security "
+                            f"> Camera, allow Terminal. Or pick another camera above.")
+                time.sleep(0.5)
+                continue
             if not self.paused or frame is None:
                 ok, frame = cap.read()
+                if not ok and is_file and self.loop_files:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)     # a test video: play it again
+                    ok, frame = cap.read()
                 if not ok:
-                    self._publish(None, {"camera": self._camera("error", "The camera stopped sending frames.")})
+                    frame = None
+                    self._error("The camera stopped sending frames. Pick another camera above, "
+                                "or unplug and replug it.")
                     time.sleep(1.0)
                     continue
+                if is_file:
+                    time.sleep(max(0.0, 1 / 30 - (time.time() - last)))
             else:
                 time.sleep(0.05)
-            st = self.engine.step(frame)
+            self._process(frame, last)
             now = time.time()
             self.fps = 0.9 * self.fps + 0.1 * (1.0 / max(1e-3, now - last)) if self.fps else 1.0 / max(1e-3, now - last)
             last = now
-            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
-            state = state_dict(st, self.engine)
-            state["camera"] = self._camera("paused" if self.paused else "live")
-            state["settings"] = {"turn_minutes": self.engine.monitor.interval, "px_per_cm": self.engine.px_per_cm}
-            self._publish(buf.tobytes() if ok else None, state)
-        cap.release()
+        if cap is not None:
+            cap.release()
         self.engine.close()
+        if self.pointer is not None:
+            self.pointer.running = False
+
+    def _process(self, frame, last):
+        now = time.time()
+        eng, g = self.engine, self.guard
+        fh, fw = frame.shape[:2]
+        if g is not None:
+            g.detect(frame, now)
+            eng.pose_filter = g.pose_filter
+            eng.reflection = g.reflection_norm if g.active(now) else None
+        st = eng.step(frame)
+
+        people, keep_polys = [], []
+        for a in eng.animals.latest_people():
+            pts = a.poly if a.poly is not None and len(a.poly) >= 3 else _corners(a.box)
+            refl = bool(g is not None and g.reflection_norm(pts))
+            if not refl:
+                keep_polys.append(pts)
+            people.append({"box": [round(float(v), 4) for v in a.box], "confidence": round(a.confidence, 2),
+                           "poly": None if a.poly is None else [[round(float(x), 4), round(float(y), 4)] for x, y in a.poly],
+                           "reflection": refl})
+        if g is not None and eng.last_mask is None and keep_polys:
+            g.track(max(keep_polys, key=lambda p: np.ptp(p[:, 0]) * np.ptp(p[:, 1])) * (fw, fh), now)
+
+        shown = frame
+        if g is not None and g.active(now):
+            lm = eng.last_landmarks
+            hands = [] if lm is None else [lm[i, :2] for i in HAND_POINTS if lm[i, 3] >= 0.3]
+            shown = g.apply(frame, g.keep_mask(frame.shape, eng.last_mask, keep_polys, hands))
+        if self.pointer is not None and self.pointer.enabled:
+            self.pointer.push(shown, GuardSnapshot(g))
+
+        ok, buf = cv2.imencode(".jpg", shown, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+        state = state_dict(st, eng)
+        state["camera"] = self._camera("paused" if self.paused else "live")
+        state["settings"] = {"turn_minutes": eng.monitor.interval, "px_per_cm": eng.px_per_cm}
+        self._publish(buf.tobytes() if ok else None, self._extras(state, now, people))
 
     def _apply_actions(self):
         while self.actions:
@@ -125,20 +259,37 @@ class Runner(threading.Thread):
                     eng.px_per_cm = float(v) if v not in (None, "", 0) else None
                 eng.log.write("settings", f"Turn interval {eng.monitor.interval:.0f} min, scale "
                                           f"{eng.px_per_cm or 'not set'} px/cm")
+            elif kind == "camera" and a.get("id") is not None:
+                self.switch_to = str(a["id"])[:300]
+            elif kind == "refresh_cameras":
+                self.refresh_cameras()
+            elif kind == "screen_layout" and self.guard is not None:
+                try:
+                    self.guard.set_layout(float(a.get("w", 0)), float(a.get("h", 0)), a.get("markers") or [])
+                except (TypeError, ValueError):
+                    pass
+            elif kind == "guard" and self.guard is not None:
+                self.guard.enabled = bool(a.get("value", not self.guard.enabled))
+                if not self.guard.enabled:
+                    self.guard.quad = None
+            elif kind == "hands" and self.pointer is not None:
+                self.pointer.enabled = bool(a.get("value", not self.pointer.enabled))
 
 
 def make_handler(runner: Runner):
+    marker_cache: dict[int, bytes] = {}
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, *args):  # keep the terminal quiet
             pass
 
-        def _send(self, code, body: bytes, ctype: str):
+        def _send(self, code, body: bytes, ctype: str, cache: str = "no-store"):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.end_headers()
             self.wfile.write(body)
 
@@ -149,7 +300,16 @@ def make_handler(runner: Runner):
             if path == "/events":
                 return self._sse()
             if path == "/api/state":
-                return self._send(200, json.dumps(runner.state).encode(), "application/json")
+                return self._send(200, json.dumps(runner.state, default=_json_default).encode(), "application/json")
+            if path == "/api/markers":
+                body = {"quiet": QUIET, "bits": {i: marker_bits(i) for i in range(4)}}
+                return self._send(200, json.dumps(body).encode(), "application/json", "max-age=86400")
+            m = re.fullmatch(r"/marker/([0-3])\.png", path)
+            if m:
+                i = int(m.group(1))
+                if i not in marker_cache:
+                    marker_cache[i] = marker_png(i)
+                return self._send(200, marker_cache[i], "image/png", "max-age=86400")
             rel = "index.html" if path in ("/", "") else path.lstrip("/")
             f = (STATIC / rel).resolve()
             if STATIC not in f.parents or not f.is_file():
@@ -166,6 +326,8 @@ def make_handler(runner: Runner):
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, json.JSONDecodeError):
+                return self._send(400, b'{"ok":false}', "application/json")
+            if not isinstance(body, dict):
                 return self._send(400, b'{"ok":false}', "application/json")
             runner.actions.append(body)
             self._send(200, b'{"ok":true}', "application/json")
@@ -199,7 +361,7 @@ def make_handler(runner: Runner):
                     with runner.cond:
                         runner.cond.wait_for(lambda: runner.seq != seq, timeout=2.0)
                         seq, state = runner.seq, runner.state
-                    wait = 1 / 15 - (time.time() - last)
+                    wait = 1 / 20 - (time.time() - last)
                     if wait > 0:
                         time.sleep(wait)
                     last = time.time()
@@ -214,26 +376,35 @@ def make_handler(runner: Runner):
 def _json_default(o):
     if isinstance(o, np.generic):
         return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
     raise TypeError(type(o))
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(prog="derma-ui", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--camera", default="0", help="camera index or a video file")
+    p.add_argument("--hd", action="store_true", help="ask the camera for 1920x1080 instead of 1280x720")
     p.add_argument("--demo", nargs="?", const="normal", choices=["normal", "empty", "error"],
                    help="simulated patient instead of a camera")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
     p.add_argument("--no-wound", action="store_true", help="skip YOLO / Gemma wound models")
-    p.add_argument("--no-animals", action="store_true", help="skip the animal detector")
+    p.add_argument("--no-animals", action="store_true", help="skip the animal alerts")
+    p.add_argument("--no-people", action="store_true", help="skip the YOLO person outline (backup to the pose model)")
+    p.add_argument("--no-guard", action="store_true", help="do not look for the screen in the camera view")
+    p.add_argument("--no-hands", action="store_true", help="no hand pointer (touch the screen / point at it)")
     p.add_argument("--mat", default="auto",
                    help="pressure mat serial port, 'auto' to find it, 'sim' for the simulator, 'off' to disable")
     p.add_argument("--mat-baud", type=int, default=115200)
-    p.add_argument("--mat-protocol", choices=["binary", "ascii"], default="binary")
+    p.add_argument("--mat-protocol", choices=["auto", "binary", "ascii"], default="auto")
     p.add_argument("--mat-size", default="18x18", help="sensor columns x rows")
     p.add_argument("--mat-flip", action="store_true", help="the mat's head end is at the last row")
+    p.add_argument("--mat-fallback", action="store_true",
+                   help="show demo pressure values until the mat sends real ones")
     p.add_argument("--pose-model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
+    p.add_argument("--poses", type=int, default=2, help="people the pose model looks for (the biggest real one is used)")
     p.add_argument("--turn-minutes", type=float, default=120.0)
     p.add_argument("--px-per-cm", type=float, default=None)
     p.add_argument("--wound-site", action="append", default=[])
@@ -250,7 +421,8 @@ def build_mat(args) -> MatReader:
     if args.mat == "off":
         return MatReader(None, size=_size(args.mat_size))
     return MatReader(None if args.mat == "sim" else args.mat, args.mat_baud, args.mat_protocol,
-                     _size(args.mat_size), simulate=args.mat == "sim", flip=args.mat_flip)
+                     _size(args.mat_size), simulate=args.mat == "sim", flip=args.mat_flip,
+                     fallback=getattr(args, "mat_fallback", False))
 
 
 def build_runner(args) -> Runner:
@@ -269,22 +441,34 @@ def build_runner(args) -> Runner:
                          args.wound_site, log_dir, animals=animals, mat=mat)
             seed_session(eng, args.demo)
             return eng
-        return Runner(lambda: feed, factory, f"Demo feed ({args.demo})")
+        return Runner(lambda _id: feed, factory, f"Demo feed ({args.demo})", camera_id="demo")
 
     def factory():
+        from functools import partial
+
         from ..vision import PoseSegmenter
-        eng = Engine(PoseSegmenter(args.pose_model), WoundWorker(not args.no_wound), args.turn_minutes,
-                     args.px_per_cm, args.wound_site, args.log_dir,
-                     animals=AnimalWorker(not args.no_animals), mat=build_mat(args))
+        yolo = not (args.no_animals and args.no_people)
+        detector = partial(AnimalDetector, animals=not args.no_animals, people=not args.no_people)
+        eng = Engine(PoseSegmenter(args.pose_model, num_poses=max(1, args.poses)), WoundWorker(not args.no_wound),
+                     args.turn_minutes, args.px_per_cm, args.wound_site, args.log_dir,
+                     animals=AnimalWorker(yolo, detector), mat=build_mat(args))
         eng.log.write("session", f"Session started. Camera {args.camera}, turn interval {args.turn_minutes:.0f} min")
         return eng
 
-    def open_source():
-        cap = cv2.VideoCapture(int(args.camera) if args.camera.isdigit() else args.camera)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    def open_source(cam_id):
+        cam_id = str(cam_id)
+        cap = cv2.VideoCapture(int(cam_id) if cam_id.isdigit() else cam_id)
+        if cam_id.isdigit():
+            w, h = (1920, 1080) if args.hd else (1280, 720)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
         return cap
-    return Runner(open_source, factory, f"Camera {args.camera}" if args.camera.isdigit() else Path(args.camera).name)
+
+    guard = None if args.no_guard else ScreenGuard()
+    pointer = None if args.no_hands else HandPointer(True)
+    name = f"Camera {args.camera}" if args.camera.isdigit() else Path(args.camera).name
+    return Runner(open_source, factory, name, camera_id=args.camera, guard=guard, pointer=pointer,
+                  find_cameras=list_cameras)
 
 
 def main(argv=None):

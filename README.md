@@ -19,7 +19,13 @@ On a Mac, double-click **start.command** in the project folder. That's it.
 
 Projector only (no screen): double-click `start-projector.command`. The projector is the one display, the camera is used only to read your hand so the projection works like a touch screen, and the pressure mat shows demo values (`--mat sim`). Use `--mat auto` once the real mat is plugged in.
 
-TV only: double-click `start-tv.command`. The main screen shows the camera feed with your tracked fingertip and the buttons; the TV (extended display) shows Derma drawn straight. Point at a button in the camera view to press it on the TV. Press `x` to mirror the picture if the camera faces you.
+TV: double-click `start-tv.command`. Derma opens in the browser on the main screen (the TV); press `P` for full screen. It reads the pressure mat over USB by itself (close the Arduino Serial Monitor first) and shows demo values, marked as such, until the mat sends data.
+
+- **Follow:** the picture zooms in on the person and follows them (`F` to turn off).
+- **Camera:** pick the camera from the menu at the top left of the video, or press `C` to go to the next one.
+- **Outline:** the person is always outlined: the pose model first, a YOLO person outline when the pose model loses them.
+- **Screen guard:** if the camera can see the TV, the picture would repeat inside itself forever. The four corner markers let Derma find the TV in the camera view and black out just that area; people standing in front of it stay visible, and the copy of you on the TV is ignored (`G` to turn off).
+- **Touch:** touch the TV, or point at it when the TV is out of view. Hold a pointing finger on a button for a moment, or pinch, to press it. An open hand moves the cursor but never presses (`H` to turn off).
 
 The first time takes a few minutes to set up. Then the browser opens with your camera, the body outline and the pressure points. To stop, close the Terminal window.
 
@@ -29,12 +35,12 @@ The first time takes a few minutes to set up. Then the browser opens with your c
 python3 -m venv venv && source venv/bin/activate
 pip install -e ".[yolo,dev]"      # or: make install
 ollama pull gemma4:e4b            # only for wound outlines and typing
-pytest -q                         # 52 tests, no camera needed
+pytest -q                         # 89 tests, no camera needed
 derma-ui                          # live camera in the browser, no projector needed
 derma                             # bedside app with projector (same as: python -m derma)
 ```
 
-`derma-ui` opens http://127.0.0.1:8765: the live feed with the body outline, skeleton, pressure points and wound outline drawn on top, plus position, alerts, checks, wound and pressure load panels. With the pressure mat plugged into USB it also shows a live pressure heatmap and warns when a body area has been under pressure too long (`--mat sim` to try it without the mat). It also finds animals (dogs, cats, horses, cows, sheep, birds and more), outlines them, names the species and lists the pressure points to check for that animal. `derma-ui --no-wound` runs without Ollama or the YOLO models. `derma-ui --demo` shows a simulated patient without a camera (`--demo empty` and `--demo error` show those states).
+`derma-ui` opens http://127.0.0.1:8765: the live feed with the body outline, skeleton, pressure points and wound outline drawn on top, plus position, alerts, checks, wound and pressure load panels. With the pressure mat plugged into USB it also shows a live pressure heatmap and warns when a body area has been under pressure too long (`--mat sim` to try it without the mat). It also finds animals (dogs, cats, horses, cows, sheep, birds and more), outlines them, names the species and lists the pressure points to check for that animal. `derma-ui --no-wound` runs without Ollama or the YOLO models. `--hd` asks the camera for 1920x1080 (sharper follow-zoom), `--mat-fallback` shows demo pressure values until the mat sends real ones, `--no-guard` and `--no-hands` switch off the screen guard and the touch cursor. `derma-ui --demo` shows a simulated patient without a camera (`--demo empty` and `--demo error` show those states).
 
 Common options:
 

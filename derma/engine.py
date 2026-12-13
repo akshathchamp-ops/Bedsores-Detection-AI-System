@@ -22,6 +22,7 @@ import numpy as np
 from .patient.animals import PRESSURE_POINTS, TURN_MINUTES, AnimalTracker, AnimalWorker, animal_warnings
 from .patient.body import OutlineExtractor
 from .sensors.mat import MatReader, PressureModel
+from .vision import PoseResult
 from .patient.guidance import check_position, guide_for, trunk_twist
 from .patient.posture import (UNKNOWN, ZONES, BodyGeometry, MovementTracker, PostureReading,
                               PostureSmoother, RepositionMonitor, classify_posture, nearest_zone,
@@ -191,6 +192,10 @@ class Engine:
         self._n_events = 0
         self._alert_times: dict[str, float] = {}
         self.last: FrameState | None = None
+        self.pose_filter = None      # optional: picks the real person among several poses (screen guard)
+        self.reflection = None       # optional: f(points 0..1) -> True if they lie on the TV showing Derma
+        self.last_mask = None        # person mask of the last frame (frame size, 0..1)
+        self.last_landmarks = None   # the real person's pose landmarks of the last frame
 
     # --- actions -----------------------------------------------------------
     def request_scan(self) -> bool:
@@ -225,6 +230,11 @@ class Engine:
         self.animals.push(frame)
 
         res = self.pose(frame, int((now - self.t0) * 1000))
+        if self.pose_filter is not None and res.landmarks is not None:
+            cands = getattr(res, "candidates", None) or [(res.landmarks, res.mask)]
+            pick = self.pose_filter(cands, (fh, fw))
+            res = PoseResult(*cands[pick], cands) if pick is not None else PoseResult(None, None, cands)
+        self.last_mask, self.last_landmarks = res.mask, res.landmarks
         reading = classify_posture(res.landmarks, aspect)
         posture = self.smoother.update(reading.label)
         self.monitor.update(posture)
@@ -267,6 +277,9 @@ class Engine:
         seq, found = self.animals.latest()
         if seq != self._animal_seq:
             self._animal_seq = seq
+            if self.reflection is not None:      # an animal on the TV picture is not in the room
+                found = [a for a in found if not self.reflection(np.array(
+                    [[a.box[0], a.box[1]], [a.box[2], a.box[1]], [a.box[2], a.box[3]], [a.box[0], a.box[3]]]))]
             self._animal_list = found
             species = self.animal_tracker.update(found, now)
             if species != self._animal_logged:
@@ -284,13 +297,16 @@ class Engine:
         warnings += animal_warnings(animal_species, animal_still)
 
         seq, grid = self.mat.latest()
+        if grid is not None and grid.shape != (self.pressure.h, self.pressure.w):
+            self.pressure = PressureModel(grid.shape[1], grid.shape[0])     # the mat turned out another size
         if grid is not None and seq != self._mat_seq:
             self._mat_seq = seq
             self.pressure.update(grid, now)
         status = self.mat.status
         if status != self._mat_status:
             if status in ("live", "simulated", "disconnected"):
-                self.log.write("mat", {"live": f"Pressure mat connected on {self.mat.port}",
+                self.log.write("mat", {"live": f"Pressure mat connected on {self.mat.port}"
+                                               + (f" ({self.mat.fmt})" if getattr(self.mat, "fmt", "") else ""),
                                        "simulated": "Pressure mat simulator running",
                                        "disconnected": f"Pressure mat not connected: {self.mat.detail}"}[status], now)
             self._mat_status = status
@@ -402,7 +418,8 @@ def _mat_state(s: FrameState, eng: Engine) -> dict:
             regions.append(dict({k: _r(v, 3) if k != "name" else v for k, v in r.items()},
                                 box=[int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]))
     return {
-        "status": mat.status, "detail": mat.detail, "port": mat.port,
+        "status": mat.status, "detail": mat.detail, "port": mat.port, "format": getattr(mat, "fmt", ""),
+        "fallback": getattr(mat, "fallback", False),
         "w": mat.w, "h": mat.h, "threshold": pm.threshold,
         "grid": [[round(float(v), 2) for v in row] for row in pm.grid] if has else None,
         "load": [[round(float(v), 1) for v in row] for row in pm.load] if has else None,

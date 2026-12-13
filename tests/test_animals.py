@@ -2,7 +2,7 @@ import numpy as np
 
 from derma.engine import Engine, state_dict
 from derma.patient.animals import (COCO_ANIMALS, PRESSURE_POINTS, Animal, AnimalTracker, AnimalWorker,
-                                   animal_warnings, parse_results, simplify)
+                                   animal_warnings, parse_people, parse_results, simplify)
 from derma.vision import PoseResult
 
 
@@ -116,3 +116,36 @@ def test_engine_reports_and_logs_animals(tmp_path):
         s = eng.step(frame)
     assert eng.log.recent[-1]["text"] == "Horse out of view"
     assert state_dict(s, eng)["animals"]["items"] == []
+
+
+def test_parse_people_keeps_confident_people_only():
+    res = _Result(cls=[0, 16, 0], conf=[0.9, 0.8, 0.3],
+                  xyxy=[[0, 0, 100, 100], [10, 10, 60, 60], [0, 0, 200, 100]],
+                  xyn=[_circle(.1, .1, .05), _circle(.3, .3, .1), _circle(.5, .5, .2)])
+    out = parse_people(res, (200, 400, 3))
+    assert [a.species for a in out] == ["person"]          # the dog and the unsure person are dropped
+    assert out[0].box == (0.0, 0.0, 0.25, 0.5)
+    assert 3 <= len(out[0].poly) <= 120
+
+
+def test_worker_keeps_people_from_the_same_pass():
+    import time
+
+    class _Det:
+        last_people = []
+
+        def __call__(self, frame):
+            self.last_people = [Animal("person", 0.9, (0.1, 0.1, 0.5, 0.9))]
+            return [Animal("dog", 0.8, (0.6, 0.6, 0.9, 0.9))]
+
+    w = AnimalWorker(True, _Det, interval=0.01)
+    try:
+        w.push(np.zeros((10, 10, 3), np.uint8))
+        t0 = time.time()
+        while not w.latest_people() and time.time() - t0 < 2:
+            time.sleep(0.01)
+        assert [a.species for a in w.latest_people()] == ["person"]
+        assert [a.species for a in w.latest()[1]] == ["dog"]
+        assert w.latest_people(max_age=-1) == []              # too old: not used
+    finally:
+        w.running = False

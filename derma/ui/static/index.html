@@ -14,12 +14,15 @@
   <div class="status">
     <span class="chip" id="chip-cam"><i class="dot"></i><span>Starting camera</span></span>
     <span class="chip mono" id="chip-fps">-- fps</span>
+    <span class="chip" id="chip-screen" hidden><i class="dot"></i><span>Screen guard</span></span>
+    <span class="chip" id="chip-touch" hidden><i class="dot"></i><span>Touch</span></span>
+    <span class="chip" id="chip-mat"><i class="dot"></i><span>Mat</span></span>
     <span class="chip" id="chip-cls"><i class="dot"></i><span>Classifier</span></span>
     <span class="chip" id="chip-animal"><i class="dot"></i><span>Animal model</span></span>
-    <span class="chip" id="chip-mat"><i class="dot"></i><span>Mat</span></span>
     <span class="chip" id="chip-scan"><i class="dot"></i><span>Gemma idle</span></span>
   </div>
   <div class="actions">
+    <button class="btn" id="btn-present" title="Full screen on this display">Present <kbd>P</kbd></button>
     <button class="btn" id="btn-pause" title="Pause the feed">Pause <kbd>Space</kbd></button>
     <button class="btn" id="btn-turn" title="Record that the patient was repositioned">Log turn <kbd>T</kbd></button>
     <button class="btn primary" id="btn-scan" title="Find and outline a wound in the current frame">Scan wound <kbd>S</kbd></button>
@@ -29,7 +32,12 @@
 <main class="grid">
   <section class="stage">
     <div class="toolbar">
-      <label class="tog"><input type="checkbox" id="l-outline" checked> Outline <kbd>O</kbd></label>
+      <div class="cam-pick">
+        <button class="btn small ghost" id="btn-cam" title="Choose the camera"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h8.5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm9.5 2.2 3.5-2v6.6l-3.5-2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span id="cam-name">Camera</span><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><kbd>C</kbd></button>
+        <div class="menu" id="cam-menu" hidden></div>
+      </div>
+      <span class="sep"></span>
+      <label class="tog"><input type="checkbox" id="l-follow" checked> Follow <kbd>F</kbd></label>
       <label class="tog"><input type="checkbox" id="l-skeleton" checked> Skeleton <kbd>K</kbd></label>
       <label class="tog"><input type="checkbox" id="l-zones" checked> Pressure points <kbd>Z</kbd></label>
       <label class="tog"><input type="checkbox" id="l-wound" checked> Wound <kbd>W</kbd></label>
@@ -37,18 +45,21 @@
       <label class="tog"><input type="checkbox" id="l-labels"> Labels <kbd>L</kbd></label>
       <span class="sep"></span>
       <label class="tog"><input type="checkbox" id="l-mirror"> Mirror <kbd>M</kbd></label>
+      <label class="tog" id="tog-guard" hidden><input type="checkbox" id="l-guard" checked> Screen guard <kbd>G</kbd></label>
+      <label class="tog" id="tog-hands" hidden><input type="checkbox" id="l-hands" checked> Touch <kbd>H</kbd></label>
       <span class="right mono faint" id="frame-meta"></span>
     </div>
     <div class="viewport" id="viewport">
       <img id="video" alt="">
       <canvas id="overlay"></canvas>
       <div class="vp-tag" id="vp-tag" hidden><span id="vp-posture"></span><span class="mono" id="vp-conf"></span></div>
+      <div class="vp-zoom mono" id="vp-zoom" hidden></div>
       <div class="vp-msg" id="vp-msg"><b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span></div>
     </div>
     <div class="metrics" id="metrics"></div>
     <div class="bottom">
       <div class="panel mat">
-        <div class="panel-h">Pressure mat <span class="seg" id="mat-mode"><button data-m="pressure" class="on">Pressure</button><button data-m="load">Time loaded</button></span></div>
+        <div class="panel-h"><span>Pressure mat <span class="meta" id="mat-meta"></span></span><span class="seg" id="mat-mode"><button data-m="pressure" class="on">Pressure</button><button data-m="load">Time loaded</button></span></div>
         <div class="mat-b" id="mat"></div>
       </div>
       <div class="panel events">
@@ -97,6 +108,16 @@
     </div>
   </aside>
 </main>
+
+<!-- screen guard: the camera finds these four markers to locate this screen -->
+<canvas class="mk" id="mk0" data-id="0"></canvas>
+<canvas class="mk" id="mk1" data-id="1"></canvas>
+<canvas class="mk" id="mk2" data-id="2"></canvas>
+<canvas class="mk" id="mk3" data-id="3"></canvas>
+<div class="rail left" aria-hidden="true"><span>Screen guard</span></div>
+<div class="rail right" aria-hidden="true"><span id="rail-r">Looking for this screen</span></div>
+
+<div class="hand" id="hand" hidden><i class="ring"></i><i class="dot"></i><span class="hint" id="hand-hint"></span></div>
 <script src="app.js"></script>
 </body>
 </html>

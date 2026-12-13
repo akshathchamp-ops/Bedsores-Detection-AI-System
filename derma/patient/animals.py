@@ -103,6 +103,27 @@ def parse_results(result, frame_shape) -> list[Animal]:
     return animals
 
 
+def parse_people(result, frame_shape, min_conf: float = 0.4) -> list[Animal]:
+    """People (COCO class 0) from one ultralytics Results object, largest first."""
+    h, w = frame_shape[:2]
+    people = []
+    boxes = result.boxes
+    if boxes is None or len(boxes) == 0:
+        return people
+    cls = boxes.cls.cpu().numpy().astype(int)
+    conf = boxes.conf.cpu().numpy()
+    xyxy = boxes.xyxy.cpu().numpy()
+    polys = result.masks.xyn if getattr(result, "masks", None) is not None else [None] * len(cls)
+    for c, p, b, poly in zip(cls, conf, xyxy, polys):
+        if c != 0 or p < min_conf:
+            continue
+        box = (b[0] / w, b[1] / h, b[2] / w, b[3] / h)
+        people.append(Animal("person", float(p), tuple(float(v) for v in box),
+                             simplify(poly, 120) if poly is not None and len(poly) >= 3 else None))
+    people.sort(key=lambda a: -a.area)
+    return people
+
+
 def weights_path() -> str:
     from ..vision import models_dir
     path = models_dir() / WEIGHTS
@@ -115,15 +136,21 @@ def weights_path() -> str:
 
 
 class AnimalDetector:
-    def __init__(self, conf: float = 0.35, imgsz: int = 640):
+    """YOLO11n-seg: animals for the animal alerts, and people as a second outline that keeps
+    working when the pose model loses the person (blanket, odd angle, half out of view)."""
+
+    def __init__(self, conf: float = 0.35, imgsz: int = 640, animals: bool = True, people: bool = True):
         from ultralytics import YOLO
         self.model = YOLO(weights_path())
         self.conf = conf
         self.imgsz = imgsz
+        self.classes = ([0] if people else []) + (list(COCO_ANIMALS) if animals else [])
+        self.last_people: list[Animal] = []
 
     def __call__(self, bgr: np.ndarray) -> list[Animal]:
-        res = self.model.predict(bgr, conf=self.conf, imgsz=self.imgsz, classes=list(COCO_ANIMALS),
+        res = self.model.predict(bgr, conf=self.conf, imgsz=self.imgsz, classes=self.classes or None,
                                  verbose=False)
+        self.last_people = parse_people(res[0], bgr.shape) if 0 in self.classes else []
         return parse_results(res[0], bgr.shape)
 
 
@@ -137,6 +164,8 @@ class AnimalWorker:
         self.lock = threading.Lock()
         self.frame = None
         self.animals: list[Animal] = []
+        self.people: list[Animal] = []
+        self.people_ts = 0.0
         self.seq = 0
         self.state = "loading" if enabled else "off"
         self.detail = ""
@@ -152,6 +181,11 @@ class AnimalWorker:
     def latest(self) -> tuple[int, list[Animal]]:
         with self.lock:
             return self.seq, list(self.animals)
+
+    def latest_people(self, max_age: float = 1.0) -> list[Animal]:
+        """People from the newest frame the model finished (empty when that is too old)."""
+        with self.lock:
+            return list(self.people) if time.time() - self.people_ts <= max_age else []
 
     def _loop(self, factory):
         try:
@@ -173,6 +207,8 @@ class AnimalWorker:
                 return
             with self.lock:
                 self.animals = found
+                self.people = list(getattr(detector, "last_people", []))
+                self.people_ts = time.time()
                 self.seq += 1
             time.sleep(self.interval)
 

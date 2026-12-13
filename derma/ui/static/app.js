@@ -2,6 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/(\d) deg\b/g, "$1°").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const POSTURE_NAMES = {
   "supine": "On the back", "prone": "On the front", "left lateral": "Left side",
@@ -17,6 +18,7 @@ const riskClass = (r) => r >= 1 ? "bad" : r >= 0.6 ? "warn" : "ok";
 
 let S = null;            // latest state
 let sseOk = false;
+let synced = false;      // toggles sent to the server since this connection opened
 
 /* ---------- formatting ---------- */
 function hms(min) {
@@ -34,10 +36,6 @@ function clock(t) {
   const d = new Date(t * 1000);
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
-function ago(t) {
-  const d = (Date.now() / 1000 - t) / 86400;
-  return d >= 1 ? `${Math.round(d)} d ago` : "today";
-}
 const num = (v, d = 1) => v == null ? "--" : Number(v).toFixed(d);
 function setHTML(el, html) { if (el._h !== html) { el.innerHTML = html; el._h = html; } }
 function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
@@ -46,6 +44,16 @@ function chip(el, cls, text, title) {
   if (el.className !== c) el.className = c;
   setText(el.querySelector("span"), text);
   el.title = title || text;
+}
+function bbox(pts) {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (const p of pts) { x1 = Math.min(x1, p[0]); y1 = Math.min(y1, p[1]); x2 = Math.max(x2, p[0]); y2 = Math.max(y2, p[1]); }
+  return [x1, y1, x2, y2];
+}
+function iou(a, b) {
+  const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix * iy;
+  return u > 0 ? (ix * iy) / u : 0;
 }
 
 /* ---------- actions ---------- */
@@ -57,6 +65,7 @@ async function act(action, extra = {}) {
 $("btn-scan").onclick = () => act("scan");
 $("btn-turn").onclick = () => act("turn");
 $("btn-pause").onclick = () => act("pause", { value: !(S && S.camera && S.camera.paused) });
+$("btn-present").onclick = () => togglePresent();
 $("btn-site").onclick = () => { const v = $("in-site").value; if (v) act("add_site", { site: v }); };
 $("in-turn").onchange = (e) => act("settings", { turn_minutes: Number(e.target.value) });
 $("in-scale").onchange = (e) => act("settings", { px_per_cm: e.target.value === "" ? null : Number(e.target.value) });
@@ -64,52 +73,217 @@ $("sites").onclick = (e) => { const b = e.target.closest("button[data-site]"); i
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b) act(b.dataset.act);
+  if (!e.target.closest(".cam-pick")) closeMenu();
 });
 
-const TOGGLES = { o: "l-outline", k: "l-skeleton", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror", a: "l-animals" };
+/* ---------- toggles and keys ---------- */
+const TOGGLES = { f: "l-follow", k: "l-skeleton", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror", a: "l-animals", g: "l-guard", h: "l-hands" };
+const ON_CHANGE = {
+  "l-guard": (on) => { act("guard", { value: on }); adapt.reset(); layoutMarkers(); },
+  "l-hands": (on) => act("hands", { value: on }),
+};
 for (const id of Object.values(TOGGLES)) {
   const el = $(id);
   const saved = localStorage.getItem(id);
   if (saved !== null) el.checked = saved === "1";
-  el.onchange = () => { localStorage.setItem(id, el.checked ? "1" : "0"); draw(); };
+  el.onchange = () => { localStorage.setItem(id, el.checked ? "1" : "0"); if (ON_CHANGE[id]) ON_CHANGE[id](el.checked); };
 }
 document.addEventListener("keydown", (e) => {
-  if (e.target.closest("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest("input[type=number], input[type=text], select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
+  if (k === "escape") return closeMenu();
   if (k === "s") act("scan");
   else if (k === "t") act("turn");
+  else if (k === "p") togglePresent();
+  else if (k === "c") nextCamera();
   else if (k === " ") { e.preventDefault(); $("btn-pause").click(); }
-  else if (TOGGLES[k]) { const el = $(TOGGLES[k]); el.checked = !el.checked; el.onchange(); }
+  else if (TOGGLES[k]) {
+    const el = $(TOGGLES[k]);
+    if (el.closest("[hidden]")) return;
+    el.checked = !el.checked; el.onchange();
+  }
 });
 
-/* ---------- overlay ---------- */
+/* ---------- present (full screen) ---------- */
+function togglePresent() {
+  const d = document;
+  if (d.fullscreenElement || d.webkitFullscreenElement) { (d.exitFullscreen || d.webkitExitFullscreen).call(d); return; }
+  const el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (req) { const r = req.call(el); if (r && r.catch) r.catch(() => {}); }
+}
+function onFullscreen() {
+  const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  document.body.classList.toggle("present", fs);
+  setText($("btn-present").firstChild, fs ? "Exit " : "Present ");
+  requestAnimationFrame(layoutMarkers);
+}
+document.addEventListener("fullscreenchange", onFullscreen);
+document.addEventListener("webkitfullscreenchange", onFullscreen);
+let idleTimer = 0;
+document.addEventListener("mousemove", () => {
+  document.body.classList.remove("idle");
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add("idle"), 2500);
+});
+
+/* ---------- camera picker ---------- */
+const camMenu = $("cam-menu");
+function closeMenu() { camMenu.hidden = true; }
+$("btn-cam").onclick = (e) => {
+  e.stopPropagation();
+  camMenu.hidden = !camMenu.hidden;
+  if (!camMenu.hidden) { act("refresh_cameras"); camMenu._h = null; renderCams(); }
+};
+camMenu.onclick = (e) => {
+  e.stopPropagation();
+  const b = e.target.closest("[data-cam]");
+  if (b) { act("camera", { id: b.dataset.cam }); adapt.reset(); closeMenu(); }
+  else if (e.target.closest("[data-refresh]")) act("refresh_cameras");
+};
+const camItems = () => (S && S.cameras && S.cameras.items) || [];
+function nextCamera() {
+  const items = camItems();
+  if (items.length < 2) { act("refresh_cameras"); return; }
+  const i = items.findIndex((c) => c.id === S.cameras.current);
+  act("camera", { id: items[(i + 1) % items.length].id });
+  adapt.reset();
+}
+function renderCams() {
+  const c = (S && S.cameras) || {}, items = c.items || [];
+  setText($("cam-name"), (S && S.camera && S.camera.source) || "Camera");
+  if (camMenu.hidden) return;
+  let html = items.map((x) => `<button class="cam-item ${x.id === c.current ? "on" : ""}" data-cam="${esc(x.id)}">
+      <span>${esc(x.label)}</span><span class="faint">${x.id === c.current ? "in use" : esc(x.size || "")}</span></button>`).join("");
+  if (!items.length) html = `<div class="hint">No cameras found yet.</div>`;
+  const names = (c.names || []).length ? `<div><b>This Mac has:</b> ${esc(c.names.join(", "))}</div>` : "";
+  html += `<div class="hint">${names}${c.busy ? "Looking for cameras..." : `<button class="btn small ghost" data-refresh>Look for cameras again</button>`}</div>`;
+  setHTML(camMenu, html);
+}
+
+/* ---------- view: follow zoom, drawn every animation frame ---------- */
 const video = $("video"), canvas = $("overlay"), vp = $("viewport");
+const view = { z: 1, fx: 0.5, fy: 0.5, tz: 1, tfx: 0.5, tfy: 0.5, seen: 0, box: null, sbox: null };
+
 function imageRect() {
   const W = vp.clientWidth, H = vp.clientHeight;
   const iw = (S && S.frame && S.frame.w) || video.naturalWidth || 16, ih = (S && S.frame && S.frame.h) || video.naturalHeight || 9;
   const s = Math.min(W / iw, H / ih);
   return { x: (W - iw * s) / 2, y: (H - ih * s) / 2, w: iw * s, h: ih * s };
 }
-function draw() {
-  const dpr = window.devicePixelRatio || 1;
-  const W = vp.clientWidth, H = vp.clientHeight;
-  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+
+function mainPerson() {
+  // the person to follow: the pose model's outline first, the YOLO person outline as a backup
+  if (!S) return null;
+  if (S.outline && S.outline.length > 2) return bbox(S.outline);
+  const real = (S.people || []).filter((p) => !p.reflection);
+  if (real.length) return real[0].box;
+  const pts = (S.landmarks || []).filter((p) => p[2] >= 0.5);
+  return pts.length >= 4 ? bbox(pts) : null;
+}
+
+function updateFollow() {
+  const now = performance.now(), follow = $("l-follow").checked;
+  const box = follow ? mainPerson() : null;
+  view.box = box;
+  if (box) {
+    view.seen = now;
+    const r = imageRect(), W = vp.clientWidth, H = vp.clientHeight;
+    const bw = Math.max(0.04, box[2] - box[0]), bh = Math.max(0.04, box[3] - box[1]);
+    const maxZ = S.frame && S.frame.w >= 1800 ? 3 : 2.4;
+    const z = clamp(Math.min((0.6 * W) / (bw * r.w), (0.8 * H) / (bh * r.h)), 1, maxZ);
+    if (Math.abs(z - view.tz) > 0.06) view.tz = z;
+    view.tfx = (box[0] + box[2]) / 2;
+    view.tfy = (box[1] + box[3]) / 2 - 0.03 * bh;
+  } else if (!follow || now - view.seen > 2500) {
+    view.tz = 1; view.tfx = 0.5; view.tfy = 0.5;
+  }
+}
+
+function viewXform() {
+  const W = vp.clientWidth, H = vp.clientHeight, r = imageRect(), z = view.z, mirror = $("l-mirror").checked;
+  const fx = mirror ? 1 - view.fx : view.fx;
+  let tx = W / 2 - z * (r.x + fx * r.w), ty = H / 2 - z * (r.y + view.fy * r.h);
+  const zw = z * r.w, zh = z * r.h;
+  if (zw >= W) tx = clamp(tx, W - z * (r.x + r.w), -z * r.x); else tx = (W - zw) / 2 - z * r.x;
+  if (zh >= H) ty = clamp(ty, H - z * (r.y + r.h), -z * r.y); else ty = (H - zh) / 2 - z * r.y;
+  return { W, H, r, z, mirror, tx, ty };
+}
+
+let lastT = performance.now(), lastImg = "";
+function tick(now) {
+  const dt = Math.min(0.1, Math.max(0, (now - lastT) / 1000));
+  lastT = now;
+  const a = 1 - Math.exp(-dt / 0.45), az = 1 - Math.exp(-dt / 0.6), ab = 1 - Math.exp(-dt / 0.12);
+  view.fx += (view.tfx - view.fx) * a;
+  view.fy += (view.tfy - view.fy) * a;
+  view.z += (view.tz - view.z) * az;
+  if (view.box) {
+    if (!view.sbox) view.sbox = view.box.slice();
+    for (let i = 0; i < 4; i++) view.sbox[i] += (view.box[i] - view.sbox[i]) * ab;
+  } else view.sbox = null;
+  const X = viewXform();
+  const css = `${(X.tx + X.z * X.r.x).toFixed(2)},${(X.ty + X.z * X.r.y).toFixed(2)},${(X.z * X.r.w).toFixed(2)},${(X.z * X.r.h).toFixed(2)},${X.mirror}`;
+  if (css !== lastImg) {
+    const [l, t, w, h] = css.split(",");
+    Object.assign(video.style, { left: l + "px", top: t + "px", width: w + "px", height: h + "px", right: "auto", bottom: "auto",
+      transform: X.mirror ? "scaleX(-1)" : "" });
+    lastImg = css;
+  }
+  const zoomed = X.z > 1.04;
+  $("vp-zoom").hidden = !zoomed;
+  if (zoomed) setText($("vp-zoom"), `Following · ${X.z.toFixed(1)}×`);
+  draw(X);
+  stepHand(now, dt);
+  requestAnimationFrame(tick);
+}
+
+function draw(X) {
+  const dpr = window.devicePixelRatio || 1, { W, H } = X;
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
   const g = canvas.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  vp.classList.toggle("mirror", $("l-mirror").checked);
   if (!S || !S.frame) return;
-  const r = imageRect(), mirror = $("l-mirror").checked;
-  const P = (x, y) => [r.x + (mirror ? 1 - x : x) * r.w, r.y + y * r.h];
+  const { r, z, tx, ty, mirror } = X;
+  const P = (x, y) => [tx + z * (r.x + (mirror ? 1 - x : x) * r.w), ty + z * (r.y + y * r.h)];
   const path = (pts) => { g.beginPath(); pts.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? g.lineTo(a, b) : g.moveTo(a, b); }); g.closePath(); };
   const labels = $("l-labels").checked;
+  g.lineJoin = "round";
 
-  if ($("l-outline").checked && S.outline && S.outline.length > 2) {
-    path(S.outline);
-    g.lineJoin = "round";
-    g.strokeStyle = "rgba(255,255,255,.9)"; g.lineWidth = 4; g.stroke();
-    g.strokeStyle = "#2563EB"; g.lineWidth = 2; g.stroke();
+  // the screen showing this page: blacked out in the video so the picture doesn't repeat forever
+  const sc = S.screen || {};
+  if (sc.active && sc.quad) {
+    path(sc.quad);
+    g.fillStyle = "rgba(37,99,235,.07)"; g.fill();
+    g.setLineDash([7, 6]); g.strokeStyle = "rgba(147,180,255,.85)"; g.lineWidth = 1.5; g.stroke(); g.setLineDash([]);
+    const pts = sc.quad.map(([x, y]) => P(x, y)), tl = pts.reduce((m, p) => p[0] + p[1] < m[0] + m[1] ? p : m);
+    tagAt(g, clamp(tl[0] + 8, 4, W - 240), clamp(tl[1] + 8, 4, H - 24), "This screen · hidden from the video", "rgba(17,17,17,.78)");
   }
+
+  // people: pose outline first; YOLO outlines for anyone the pose model missed
+  const outline = S.outline && S.outline.length > 2 ? S.outline : null;
+  const ob = outline ? bbox(outline) : null;
+  let mainDone = false;
+  const stroke = (main) => {
+    if (main) {
+      g.save(); g.shadowColor = "rgba(37,99,235,.6)"; g.shadowBlur = 16;
+      g.strokeStyle = "rgba(255,255,255,.92)"; g.lineWidth = 4; g.stroke(); g.restore();
+      g.strokeStyle = "#2563EB"; g.lineWidth = 2; g.stroke();
+    } else {
+      g.strokeStyle = "rgba(255,255,255,.7)"; g.lineWidth = 3; g.stroke();
+      g.strokeStyle = "rgba(96,165,250,.95)"; g.lineWidth = 1.5; g.stroke();
+    }
+  };
+  if (outline) { path(outline); stroke(true); mainDone = true; }
+  for (const p of (S.people || [])) {
+    if (p.reflection || (ob && iou(ob, p.box) > 0.3)) continue;
+    const main = !mainDone;
+    if (p.poly && p.poly.length > 2) path(p.poly);
+    else { path([[p.box[0], p.box[1]], [p.box[2], p.box[1]], [p.box[2], p.box[3]], [p.box[0], p.box[3]]]); }
+    stroke(main);
+    mainDone = true;
+  }
+
   const lm = S.landmarks;
   if ($("l-skeleton").checked && lm) {
     g.strokeStyle = "rgba(255,255,255,.75)"; g.lineWidth = 1.5;
@@ -124,13 +298,13 @@ function draw() {
     }
   }
   if ($("l-zones").checked && S.zones) {
-    for (const z of S.zones) {
-      const [x, y] = P(z.x, z.y), c = RISK(z.risk), R = 9;
+    for (const zn of S.zones) {
+      const [x, y] = P(zn.x, zn.y), c = RISK(zn.risk), R = 9;
       g.fillStyle = "rgba(17,17,17,.45)"; g.beginPath(); g.arc(x, y, R, 0, 7); g.fill();
-      g.fillStyle = c; g.beginPath(); g.moveTo(x, y); g.arc(x, y, R, -Math.PI / 2, -Math.PI / 2 + Math.min(1, z.risk) * 2 * Math.PI); g.closePath(); g.fill();
+      g.fillStyle = c; g.beginPath(); g.moveTo(x, y); g.arc(x, y, R, -Math.PI / 2, -Math.PI / 2 + Math.min(1, zn.risk) * 2 * Math.PI); g.closePath(); g.fill();
       g.strokeStyle = c; g.lineWidth = 2; g.beginPath(); g.arc(x, y, R, 0, 7); g.stroke();
-      if (z.wound) { g.strokeStyle = "#fff"; g.lineWidth = 1.5; g.setLineDash([3, 3]); g.beginPath(); g.arc(x, y, R + 5, 0, 7); g.stroke(); g.setLineDash([]); }
-      if (labels) tagAt(g, x + 14, y - 9, `${z.name}  ${Math.round(z.load_min)}m`);
+      if (zn.wound) { g.strokeStyle = "#fff"; g.lineWidth = 1.5; g.setLineDash([3, 3]); g.beginPath(); g.arc(x, y, R + 5, 0, 7); g.stroke(); g.setLineDash([]); }
+      if (labels) tagAt(g, x + 14, y - 9, `${zn.name}  ${Math.round(zn.load_min)}m`);
     }
   }
   const an = S.animals || {};
@@ -138,7 +312,6 @@ function draw() {
     for (const a of an.items) {
       if (a.poly && a.poly.length > 2) {
         path(a.poly);
-        g.lineJoin = "round";
         g.fillStyle = "rgba(37,99,235,.10)"; g.fill();
         g.strokeStyle = "rgba(255,255,255,.9)"; g.lineWidth = 4; g.stroke();
         g.strokeStyle = "#2563EB"; g.lineWidth = 2; g.stroke();
@@ -146,9 +319,8 @@ function draw() {
         const [x1, y1] = P(a.box[0], a.box[1]), [x2, y2] = P(a.box[2], a.box[3]);
         g.strokeStyle = "#2563EB"; g.lineWidth = 2; g.strokeRect(Math.min(x1, x2), y1, Math.abs(x2 - x1), y2 - y1);
       }
-      const [x1] = P(a.box[0], a.box[1]), [x2] = P(a.box[2], a.box[1]);
-      const [, y] = P(0, a.box[1]);
-      tagAt(g, Math.min(x1, x2), Math.max(r.y + 2, y - 22), `${a.label} · ${num(a.confidence, 2)}`, "#2563EB");
+      const [x1] = P(a.box[0], a.box[1]), [x2] = P(a.box[2], a.box[1]), [, y] = P(0, a.box[1]);
+      tagAt(g, Math.min(x1, x2), Math.max(2, y - 22), `${a.label} · ${num(a.confidence, 2)}`, "#2563EB");
     }
   }
   if ($("l-wound").checked && S.wound && S.wound.poly) {
@@ -160,6 +332,20 @@ function draw() {
     const [x, y] = P(top[0], top[1]);
     tagAt(g, x - 20, y - 26, `${S.wound.label} · ${num(S.wound.confidence, 2)}`, "#DC2626");
   }
+
+  // follow brackets around the person the camera is tracking
+  if ($("l-follow").checked && view.sbox) {
+    const [bx1, by1, bx2, by2] = view.sbox, padX = (bx2 - bx1) * 0.06, padY = (by2 - by1) * 0.05;
+    const p1 = P(bx1 - padX, by1 - padY), p2 = P(bx2 + padX, by2 + padY);
+    const x1 = Math.min(p1[0], p2[0]), x2 = Math.max(p1[0], p2[0]), y1 = p1[1], y2 = p2[1];
+    const L = clamp(Math.min(x2 - x1, y2 - y1) * 0.14, 10, 30);
+    g.strokeStyle = "rgba(255,255,255,.9)"; g.lineWidth = 2; g.lineCap = "round";
+    g.beginPath();
+    for (const [cx, cy, sx, sy] of [[x1, y1, 1, 1], [x2, y1, -1, 1], [x2, y2, -1, -1], [x1, y2, 1, -1]]) {
+      g.moveTo(cx, cy + sy * L); g.lineTo(cx, cy); g.lineTo(cx + sx * L, cy);
+    }
+    g.stroke(); g.lineCap = "butt";
+  }
 }
 function tagAt(g, x, y, text, color) {
   g.font = "500 11px Geist, sans-serif";
@@ -168,7 +354,143 @@ function tagAt(g, x, y, text, color) {
   g.beginPath(); g.roundRect ? g.roundRect(x, y, w, 18, 3) : g.rect(x, y, w, 18); g.fill(); g.stroke();
   g.fillStyle = color ? "#fff" : "#111"; g.fillText(text, x + 6, y + 12.5);
 }
-new ResizeObserver(draw).observe(vp);
+requestAnimationFrame(tick);
+
+/* ---------- hand cursor: point at the screen, or touch it ---------- */
+const DWELL_MS = 850;
+const hand = { on: false, x: 0, y: 0, el: null, t0: 0, ax: 0, ay: 0, pinch: false, cool: 0, hover: null, pressedT: 0 };
+function clickableAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  return el && el.closest("button:not(:disabled), label.tog, summary");
+}
+function setHover(t) {
+  if (hand.hover === t) return;
+  if (hand.hover) hand.hover.classList.remove("hand-hover");
+  hand.hover = t;
+  if (t) t.classList.add("hand-hover");
+}
+function press(t, now) {
+  hand.cool = now + 900; hand.pressedT = now; hand.el = null;
+  t.classList.remove("hand-pressed"); void t.offsetWidth; t.classList.add("hand-pressed");
+  setTimeout(() => t.classList.remove("hand-pressed"), 450);
+  t.click();
+}
+function stepHand(now, dt) {
+  const box = $("hand"), p = S && S.pointer;
+  if (!p || !sseOk || !$("l-hands").checked) {
+    if (hand.on) { box.hidden = true; hand.on = false; setHover(null); }
+    hand.el = null; hand.pinch = false;
+    return;
+  }
+  let x, y;
+  if (p.mode === "touch") { x = p.x * innerWidth; y = p.y * innerHeight; }
+  else {                                     // screen not in view: the camera frame is a big touchpad
+    const mx = $("l-mirror").checked ? 1 - p.x : p.x;
+    x = clamp((mx - 0.12) / 0.76, 0, 1) * innerWidth;
+    y = clamp((p.y - 0.1) / 0.72, 0, 1) * innerHeight;
+  }
+  if (!hand.on) { hand.x = x; hand.y = y; box.hidden = false; hand.on = true; }
+  const k = 1 - Math.exp(-dt / 0.06);
+  hand.x += (x - hand.x) * k; hand.y += (y - hand.y) * k;
+  box.style.transform = `translate(${hand.x.toFixed(1)}px, ${hand.y.toFixed(1)}px)`;
+  const t = clickableAt(hand.x, hand.y), ready = now > hand.cool;
+  setHover(t);
+  let prog = 0;
+  if (t && p.pointing && ready) {
+    if (t !== hand.el || Math.hypot(hand.x - hand.ax, hand.y - hand.ay) > 30) { hand.el = t; hand.t0 = now; hand.ax = hand.x; hand.ay = hand.y; }
+    prog = (now - hand.t0) / DWELL_MS;
+    if (prog >= 1) { press(t, now); prog = 0; }
+  } else hand.el = null;
+  if (t && p.pinch && !hand.pinch && ready) press(t, now);
+  hand.pinch = p.pinch;
+  box.style.setProperty("--p", clamp(prog, 0, 1).toFixed(3));
+  box.classList.toggle("dwell", prog > 0.03);
+  box.classList.toggle("open", !p.pointing && !p.pinch);
+  box.classList.toggle("pressed", now - hand.pressedT < 220);
+  setText($("hand-hint"), t && !p.pointing && !p.pinch ? "Point one finger to press" : "");
+}
+
+/* ---------- screen guard: corner markers the camera looks for ---------- */
+let MARKERS = null;
+fetch("/api/markers").then((r) => r.json()).then((m) => { MARKERS = m; layoutMarkers(); }).catch(() => {});
+let mkSize = Number(localStorage.getItem("mk-size")) || 0;
+const mkDefault = () => Math.round(Math.min(innerWidth, innerHeight) * 0.085);
+const mkBounds = () => { const v = Math.min(innerWidth, innerHeight); return [Math.round(v * 0.06), Math.round(v * 0.15)]; };
+const guardOn = () => !!(S && S.screen && S.screen.available) && $("l-guard").checked;
+
+function layoutMarkers() {
+  const on = guardOn() && !!MARKERS;
+  document.body.classList.toggle("guarded", on);
+  if (on) {
+    const dpr = window.devicePixelRatio || 1, q = MARKERS.quiet, n = 6 + 2 * q, [lo, hi] = mkBounds();
+    mkSize = clamp(mkSize || mkDefault(), lo, hi);
+    const m = Math.max(2, Math.floor((mkSize * dpr) / n));      // whole device pixels per module: crisp edges
+    const css = (n * m) / dpr;
+    document.body.style.setProperty("--mk-size", css + "px");
+    for (let i = 0; i < 4; i++) {
+      const cv = $("mk" + i);
+      if (cv.width !== n * m) {
+        cv.width = cv.height = n * m;
+        const g = cv.getContext("2d");
+        g.fillStyle = "#fff"; g.fillRect(0, 0, n * m, n * m);
+        g.fillStyle = "#000";
+        MARKERS.bits[i].forEach((row, y) => row.forEach((b, x) => { if (b) g.fillRect((x + q) * m, (y + q) * m, m, m); }));
+      }
+      cv.style.width = cv.style.height = css + "px";
+    }
+  }
+  fitToolbar();
+  postLayout();
+}
+function fitToolbar() {
+  const tb = document.querySelector(".toolbar");
+  tb.classList.remove("tight");
+  if (tb.scrollWidth > tb.clientWidth + 1) tb.classList.add("tight");
+}
+let lastLayout = "";
+function postLayout(force) {
+  if (!S || !S.screen || !S.screen.available) return;
+  const markers = guardOn() && MARKERS ? [0, 1, 2, 3].map((i) => {
+    const b = $("mk" + i).getBoundingClientRect();
+    return [i, +b.left.toFixed(1), +b.top.toFixed(1), +b.width.toFixed(1)];
+  }) : [];
+  const body = { w: innerWidth, h: innerHeight, markers }, key = JSON.stringify(body);
+  if (key === lastLayout && !force) return;
+  lastLayout = key;
+  act("screen_layout", body);
+}
+window.addEventListener("resize", layoutMarkers);
+setInterval(() => postLayout(true), 5000);   // keeps a restarted server in step
+
+// marker size adapts to how big the markers look to the camera
+const adapt = {
+  t: 0, start: 0, gaveUp: false,
+  reset() { this.start = 0; this.gaveUp = false; },
+};
+function setMk(px) {
+  const [lo, hi] = mkBounds();
+  mkSize = clamp(Math.round(px), lo, hi);
+  localStorage.setItem("mk-size", mkSize);
+  layoutMarkers();
+}
+function adaptMarkers() {
+  const now = performance.now(), sc = S.screen || {};
+  if (!guardOn() || !sc.enabled || now - adapt.t < 1500) return;
+  adapt.t = now;
+  const [lo, hi] = mkBounds();
+  if (sc.active) {                          // found: settle at a size the camera reads easily
+    adapt.reset();
+    const v = Math.min(innerWidth, innerHeight);
+    if (sc.module_px > 9 && mkSize > lo) setMk(mkSize * 0.93);
+    else if (sc.module_px && sc.module_px < 3.2 && mkSize < Math.min(hi, v * 0.13)) setMk(mkSize * 1.08);
+    return;
+  }
+  if (adapt.gaveUp) return;
+  if (!adapt.start) adapt.start = now;
+  const looking = now - adapt.start;
+  if (looking > 3000 && mkSize < hi) setMk(mkSize * 1.12);                     // grow while looking
+  else if (mkSize >= hi && looking > 30000) { adapt.gaveUp = true; setMk(mkDefault()); }   // not in view
+}
 
 /* ---------- panels ---------- */
 function renderTop() {
@@ -178,6 +500,30 @@ function renderTop() {
     live ? cam.source : paused ? `${cam.source} paused` : cam.state === "error" ? "Camera error" : "Starting camera", cam.detail);
   setText($("chip-fps"), cam.fps ? `${num(cam.fps, 1)} fps` : "-- fps");
   setText($("btn-pause").firstChild, paused ? "Resume " : "Pause ");
+
+  const sc = S.screen || {};
+  $("chip-screen").hidden = !sc.available;
+  $("tog-guard").hidden = !sc.available;
+  if (sc.available) {
+    const c = !sc.enabled ? ["", "Screen guard off"] : sc.active ? ["live", "Screen found · hidden"] : ["busy", "Looking for the screen"];
+    chip($("chip-screen"), c[0], c[1], sc.active
+      ? `The camera sees this screen (markers ${sc.markers.join(", ")}). That area is blacked out in the video so the picture does not repeat forever; people in front of it stay visible.`
+      : "The corner markers let the camera find this screen. Once it does, the screen is blacked out in the video.");
+  }
+  document.body.classList.toggle("screen-found", !!sc.active);
+  setText($("rail-r"), sc.active ? "Screen found · hidden from the video" : "Looking for this screen");
+
+  const hs = S.hands || {};
+  const handsShown = hs.state !== "off" || hs.enabled;
+  $("chip-touch").hidden = !handsShown;
+  $("tog-hands").hidden = !handsShown;
+  if (handsShown) {
+    const t = !hs.enabled ? ["", "Touch off"] : hs.state === "loading" ? ["busy", "Hand model loading"]
+      : hs.state === "unavailable" ? ["bad", "Touch unavailable"] : sc.active ? ["live", "Touch screen on"] : ["", "Point to control"];
+    chip($("chip-touch"), t[0], t[1], hs.detail || (sc.active ? "Touch the screen and hold a pointing finger on a button, or pinch, to press it."
+      : "Point one finger at the camera; hold it on a button, or pinch, to press it."));
+  }
+
   const c = S.classifier || {};
   const cls = { ready: ["live", `Classifier: ${c.label} ${num(c.conf, 2)}`], loading: ["busy", "Classifier loading"],
     unavailable: ["bad", "Classifier unavailable"], off: ["", "Wound models off"] }[c.state] || ["", "Classifier"];
@@ -186,26 +532,28 @@ function renderTop() {
   const anc = { ready: an.items && an.items.length ? ["live", `${an.items.length === 1 ? an.items[0].label : an.items.length + " animals"} in view`] : ["", "No animal"],
     loading: ["busy", "Animal model loading"], unavailable: ["bad", "Animal model unavailable"], off: ["", "Animal model off"] }[an.state] || ["", "Animal model"];
   chip($("chip-animal"), anc[0], anc[1], an.detail || anc[1]);
-  const mt = S.mat || {};
-  const mtc = { live: ["live", "Mat live"], simulated: ["warn", "Mat simulated"], stale: ["warn", "Mat no data"],
+  const mt = S.mat || {}, demo = mt.status === "simulated" && mt.fallback;
+  const mtc = { live: ["live", "Mat live"], simulated: demo ? ["warn", "Mat demo values"] : ["warn", "Mat simulated"], stale: ["warn", "Mat no data"],
     connecting: ["busy", "Mat connecting"], disconnected: ["bad", "Mat not connected"], off: ["", "Mat off"] }[mt.status] || ["", "Mat"];
   chip($("chip-mat"), mtc[0], mtc[1], mt.detail || mt.port || mtc[1]);
-  const sc = S.scan || {};
-  const scn = { scanning: ["busy", `Scanning ${num(sc.elapsed, 0)} s`], error: ["bad", "Scan failed"], found: ["live", `Found ${sc.detail}`],
-    none: ["warn", "Nothing found"], idle: ["", "Gemma idle"] }[sc.state] || ["", "Gemma idle"];
-  chip($("chip-scan"), scn[0], scn[1], sc.detail || scn[1]);
-  $("btn-scan").disabled = sc.state === "scanning" || c.state === "off";
-  vp.classList.toggle("scanning", sc.state === "scanning");
+  const scan = S.scan || {};
+  const scn = { scanning: ["busy", `Scanning ${num(scan.elapsed, 0)} s`], error: ["bad", "Scan failed"], found: ["live", `Found ${scan.detail}`],
+    none: ["warn", "Nothing found"], idle: ["", "Gemma idle"] }[scan.state] || ["", "Gemma idle"];
+  chip($("chip-scan"), scn[0], scn[1], scan.detail || scn[1]);
+  $("btn-scan").disabled = scan.state === "scanning" || c.state === "off";
+  vp.classList.toggle("scanning", scan.state === "scanning");
   if (S.frame) setText($("frame-meta"), `${S.frame.w}×${S.frame.h} · frame ${S.frame.n}`);
 }
 
 function renderViewport() {
   const cam = S.camera || {};
   const msg = $("vp-msg");
+  const someone = S.landmarks || (S.outline && S.outline.length > 2) || (S.people || []).some((p) => !p.reflection)
+    || ((S.animals || {}).items || []).length;
   let html = "";
   if (cam.state === "error") html = `<b>Camera unavailable</b><span>${esc(cam.detail)}</span>`;
   else if (cam.state === "starting") html = `<b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span>`;
-  else if (S.posture && S.posture.raw === "unknown" && !S.landmarks && !((S.animals || {}).items || []).length) html = `<b>No patient in view</b><span>The shoulders and hips need to be visible. Check the camera angle, or fold the blanket back.</span>`;
+  else if (S.posture && !someone) html = `<b>No one in view</b><span>Step into the camera's view. For a patient, the shoulders and hips need to be visible.</span>`;
   msg.hidden = !html;
   msg.style.background = cam.state === "live" || cam.state === "paused" ? "rgba(27,27,26,.55)" : "transparent";
   if (html) setHTML(msg, html);
@@ -256,7 +604,6 @@ function renderPosition() {
 
 function renderAnimal() {
   const an = S.animals || {}, items = an.items || [];
-  const panel = $("animal-panel");
   setText($("animal-meta"), items.length > 1 ? `${items.length} in view` : "");
   if (an.state === "off") { setHTML($("animal"), `<div class="empty">Animal detection is off. Restart without --no-animals to use it.</div>`); return; }
   if (an.state === "loading") {
@@ -406,7 +753,8 @@ function heatColor(v) {
 }
 function renderMat() {
   for (const b of $("mat-mode").children) b.classList.toggle("on", b.dataset.m === matMode);
-  const m = S.mat || {};
+  const m = S.mat || {}, demo = m.status === "simulated" && m.fallback;
+  setText($("mat-meta"), m.status === "live" ? `${m.w}×${m.h} · ${m.format || m.port || "live"}` : demo ? "demo values" : "");
   const el = $("mat");
   if (!m.grid) {
     const msg = {
@@ -418,15 +766,17 @@ function renderMat() {
     return;
   }
   if (!el.querySelector("canvas")) {
-    el.innerHTML = `<div class="heat"><canvas id="heat"></canvas><div class="scale"><span id="heat-lo">0</span><i></i><span id="heat-hi">255</span></div></div><div class="mat-regions"><table id="mat-table"></table></div>`;
+    el.innerHTML = `<div class="heat"><canvas id="heat"></canvas><div class="scale"><span id="heat-lo">0</span><i></i><span id="heat-hi">255</span></div></div>
+      <div class="mat-regions"><div class="mat-note" id="mat-note"></div><table id="mat-table"></table></div>`;
     el._h = null;
   }
+  setText($("mat-note"), demo ? `Demo values until the mat sends data. ${m.detail || "Looking for the mat."}` : "");
   const limit = (S.posture && S.posture.interval) || 120;
   const cells = matMode === "load" ? m.load.map((r) => r.map((v) => v / limit)) : m.grid;
   const box = el.clientHeight - 20 - 18, size = Math.max(120, Math.min(200, box));
   const cv = $("heat"), dpr = window.devicePixelRatio || 1;
   const cw = Math.round(size * m.w / Math.max(m.w, m.h)), ch = Math.round(size * m.h / Math.max(m.w, m.h));
-  if (cv.width !== cw * dpr) { cv.width = cw * dpr; cv.height = ch * dpr; cv.style.width = cw + "px"; cv.style.height = ch + "px"; }
+  if (cv.width !== cw * dpr || cv.height !== ch * dpr) { cv.width = cw * dpr; cv.height = ch * dpr; cv.style.width = cw + "px"; cv.style.height = ch + "px"; }
   const off = document.createElement("canvas"); off.width = m.w; off.height = m.h;
   const og = off.getContext("2d"), img = og.createImageData(m.w, m.h);
   cells.forEach((row, y) => row.forEach((v, x) => { const c = heatColor(v), i = (y * m.w + x) * 4; img.data.set([c[0], c[1], c[2], 255], i); }));
@@ -445,10 +795,10 @@ function renderMat() {
   }
   g.font = "500 9px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.55)"; g.fillText("HEAD", 4, 10);
   setText($("heat-lo"), matMode === "load" ? "0 min" : "0");
-  setText($("heat-hi"), matMode === "load" ? `${Math.round(limit)} min` : "255");
+  setText($("heat-hi"), matMode === "load" ? `${Math.round(limit)} min` : "max");
   setHTML($("mat-table"), `<tr class="faint"><td class="n">Region</td><td class="m">Peak</td><td class="m">Loaded</td><td>Risk</td></tr>` + m.regions.map((r) => `<tr>
     <td class="n">${esc(r.name)}</td>
-    <td class="m">${Math.round(r.peak * 255)}</td>
+    <td class="m">${Math.round(r.peak * 100)}%</td>
     <td class="m">${Math.round(r.load_min)}m</td>
     <td class="b"><div class="bar ${riskClass(r.risk)}"><i style="width:${Math.min(100, r.risk * 100).toFixed(0)}%"></i></div></td></tr>`).join(""));
 }
@@ -461,10 +811,22 @@ function renderEvents() {
     <td class="x" title="${esc(e.text)}">${esc(e.text)}</td></tr>`).join("") : `<tr><td class="x faint">No events yet.</td></tr>`);
 }
 
+function syncToggles() {
+  // the server starts with everything on; send the choices saved in this browser once per connection
+  if (synced || !S) return;
+  synced = true;
+  if (S.screen && S.screen.available && S.screen.enabled !== $("l-guard").checked) act("guard", { value: $("l-guard").checked });
+  if (S.hands && S.hands.state !== "off" && S.hands.enabled !== $("l-hands").checked) act("hands", { value: $("l-hands").checked });
+  layoutMarkers();
+  postLayout(true);
+}
+
 function render() {
-  renderTop(); renderViewport();
+  syncToggles();
+  renderTop(); renderViewport(); renderCams();
   if (S.posture) { renderMetrics(); renderPosition(); renderAnimal(); renderAlerts(); renderChecks(); renderWound(); renderZones(); renderSession(); renderMat(); renderEvents(); }
-  draw();
+  updateFollow();
+  if (S.screen && S.screen.available) adaptMarkers();
 }
 
 /* ---------- connection ---------- */
@@ -473,8 +835,8 @@ function connect() {
   const es = new EventSource("/events");
   es.onmessage = (m) => { sseOk = true; S = JSON.parse(m.data); render(); };
   es.onerror = () => {
-    sseOk = false;
-    S = Object.assign(S || {}, { camera: { state: "error", detail: "Lost connection to derma-ui. Is it still running in Terminal?", source: "" } });
+    sseOk = false; synced = false; lastLayout = "";
+    S = Object.assign(S || {}, { camera: { state: "error", detail: "Lost connection to derma-ui. Is it still running in Terminal?", source: "" }, pointer: null });
     renderTop(); renderViewport();
     es.close();
     setTimeout(connect, 2000);

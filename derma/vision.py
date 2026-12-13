@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -49,19 +49,21 @@ def _mp():
 class PoseResult:
     landmarks: np.ndarray | None  # (33, 4): x, y, z, visibility
     mask: np.ndarray | None       # HxW float 0..1, person segmentation
+    candidates: list = field(default_factory=list)   # every pose found: [(landmarks, mask), ...]
 
 
 class PoseSegmenter:
     """Pose landmarks and a person mask from one model call."""
 
-    def __init__(self, variant: str = "pose_full", video: bool = True, min_conf: float = 0.5):
+    def __init__(self, variant: str = "pose_full", video: bool = True, min_conf: float = 0.5,
+                 num_poses: int = 1):
         mp, BaseOptions, vision = _mp()
         self._mp = mp
         self.video = video
         opts = vision.PoseLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=model_path(variant)),
             running_mode=vision.RunningMode.VIDEO if video else vision.RunningMode.IMAGE,
-            num_poses=1, output_segmentation_masks=True,
+            num_poses=num_poses, output_segmentation_masks=True,
             min_pose_detection_confidence=min_conf, min_pose_presence_confidence=min_conf,
             min_tracking_confidence=min_conf)
         self.model = vision.PoseLandmarker.create_from_options(opts)
@@ -77,11 +79,14 @@ class PoseSegmenter:
             res = self.model.detect(img)
         if not res.pose_landmarks:
             return PoseResult(None, None)
-        lm = np.array([[p.x, p.y, p.z, p.visibility if p.visibility is not None else 1.0]
-                       for p in res.pose_landmarks[0]], np.float32)
-        mask = res.segmentation_masks[0].numpy_view().astype(np.float32).squeeze() \
-            if res.segmentation_masks else None
-        return PoseResult(lm, mask)
+        masks = res.segmentation_masks or []
+        cands = []
+        for i, pose in enumerate(res.pose_landmarks):
+            lm = np.array([[p.x, p.y, p.z, p.visibility if p.visibility is not None else 1.0]
+                           for p in pose], np.float32)
+            mask = masks[i].numpy_view().astype(np.float32).squeeze() if i < len(masks) else None
+            cands.append((lm, mask))
+        return PoseResult(cands[0][0], cands[0][1], cands)
 
     def close(self):
         self.model.close()
