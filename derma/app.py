@@ -45,6 +45,13 @@ def parse_args():
     p.add_argument("--projector", default="1920x1080", help="projector resolution WxH")
     p.add_argument("--projector-x", type=int, default=1920, help="x offset of the projector display")
     p.add_argument("--no-projector", action="store_true", help="monitor window only")
+    p.add_argument("--single", action="store_true",
+                   help="the projector is the only display: no monitor window, camera only for hand touch")
+    p.add_argument("--mat", default="auto", help="pressure mat: auto | serial port | sim (demo values) | off")
+    p.add_argument("--mat-baud", type=int, default=115200)
+    p.add_argument("--mat-protocol", choices=["binary", "ascii"], default="binary")
+    p.add_argument("--mat-size", default="18x18", help="sensor columns x rows")
+    p.add_argument("--mat-flip", action="store_true", help="the mat's head end is at the last row")
     p.add_argument("--calibration", default="calibration.json")
     p.add_argument("--calibrate", action="store_true", help="run projector calibration at start")
     p.add_argument("--turn-minutes", type=float, default=120.0, help="repositioning interval")
@@ -69,7 +76,29 @@ def open_camera(src: str):
     return cap
 
 
-def calibrate_auto(cap, proj_size, path, timeout_s=15.0) -> Calibration | None:
+def draw_mat_panel(canvas, engine, x, y, h):
+    """Pressure mat heatmap + the riskiest regions, drawn into the projection."""
+    _, grid = engine.mat.latest()
+    if grid is None:
+        return
+    gh, gw = grid.shape
+    w = int(h * gw / gh)
+    img = cv2.resize((np.clip(grid, 0, 1) * 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_CUBIC)
+    heat = cv2.applyColorMap(img, cv2.COLORMAP_INFERNO)
+    canvas[y:y + h, x:x + w] = heat
+    cv2.rectangle(canvas, (x, y), (x + w, y + h), (200, 200, 200), 2)
+    tag = "PRESSURE MAT (DEMO)" if engine.mat.status == "simulated" else "PRESSURE MAT"
+    cv2.putText(canvas, tag, (x, y - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (230, 230, 230), 2)
+    rows = engine.pressure.summary(engine.monitor.interval)[:4]
+    for i, r in enumerate(rows):
+        risk = r["risk"]
+        c = (80, 200, 80) if risk < 0.75 else (0, 170, 255) if risk < 1.0 else (60, 60, 255)
+        txt = f"{r['name']}: {r['load_min']:.0f} min"
+        cv2.putText(canvas, txt, (x + w + 24, y + 34 + i * 40), cv2.FONT_HERSHEY_SIMPLEX, 0.85, c, 2)
+
+
+def calibrate_auto(cap, proj_size, path, timeout_s=15.0, preview=True) -> Calibration | None:
+    show_preview = preview
     board = make_chessboard(*proj_size)
     cv2.imshow(PROJECTOR, board.image)
     cv2.waitKey(500)  # let the projector and camera exposure settle
@@ -82,7 +111,8 @@ def calibrate_auto(cap, proj_size, path, timeout_s=15.0) -> Calibration | None:
         preview = frame.copy()
         cv2.putText(preview, "Calibrating: keep the chessboard visible to the camera", (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-        cv2.imshow(MONITOR, preview)
+        if show_preview:
+            cv2.imshow(MONITOR, preview)
         cv2.waitKey(1)
         if found and found[1] < 3.0:
             calib = Calibration(found[0], proj_size, found[1])
@@ -124,9 +154,23 @@ def main():
 
     proj_size = tuple(int(v) for v in args.projector.lower().split("x"))
     use_projector = not args.no_projector and not args.headless
+    single = args.single and use_projector
+    if single:
+        args.projector_x = 0
     cap = open_camera(args.camera)
+    from derma.sensors.mat import MatReader, simulated_frame
+    msize = tuple(int(v) for v in args.mat_size.lower().split("x"))
+    if args.mat == "off":
+        mat = MatReader(None, size=msize)
+    else:
+        mat = MatReader(None if args.mat == "sim" else args.mat, args.mat_baud, args.mat_protocol, msize,
+                        simulate=args.mat == "sim", flip=args.mat_flip)
     engine = Engine(PoseSegmenter(args.pose_model), WoundWorker(not args.no_wound), args.turn_minutes,
-                    args.px_per_cm, args.wound_site)
+                    args.px_per_cm, args.wound_site, mat=mat)
+    if args.mat == "sim":
+        # demo values: start as if the patient has already been lying still for a while
+        g = simulated_frame(0.0, mat.w, mat.h)
+        engine.pressure.load[:] = (g >= engine.pressure.threshold) * (40 + 70 * g)
     hands = None if args.no_hands else HandTracker()
     buttons = side_panel(*proj_size, [("scan", "Scan wound"), ("outline", "Outline"), ("zones", "Pressure"),
                                       ("guide", "Guide"), ("turn", "Log turn"), ("freeze", "Freeze"),
@@ -135,7 +179,7 @@ def main():
         b.toggled = b.key in ("outline", "zones", "guide")
     touch = TouchController(buttons)
 
-    if not args.headless:
+    if not args.headless and not single:
         cv2.namedWindow(MONITOR, cv2.WINDOW_NORMAL)
     if use_projector:
         cv2.namedWindow(PROJECTOR, cv2.WINDOW_NORMAL)
@@ -143,7 +187,7 @@ def main():
         cv2.setWindowProperty(PROJECTOR, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
     calib = None if args.calibrate else Calibration.load(args.calibration)
-    if calib is None and use_projector:
+    if calib is None and use_projector and not single:
         calib = calibrate_auto(cap, proj_size, args.calibration)
 
     frozen = None
@@ -177,7 +221,7 @@ def main():
             elif key == "turn":
                 engine.log_turn()
             elif key == "calib" and use_projector:
-                calib = calibrate_auto(cap, proj_size, args.calibration) or calib
+                calib = calibrate_auto(cap, proj_size, args.calibration, preview=not single) or calib
             if key in ("scan", "turn", "calib"):
                 next(b for b in buttons if b.key == key).toggled = False
         show = {b.key: b.toggled for b in buttons}
@@ -193,13 +237,20 @@ def main():
         else:
             canvas = draw_projector(scene, engine.monitor, calib)
             frozen = canvas.copy()
+        if show["zones"]:
+            draw_mat_panel(canvas, engine, int(proj_size[0] * 0.03), int(proj_size[1] * 0.62),
+                           int(proj_size[1] * 0.32))
         touch.draw(canvas)
+        if single:
+            for tip, _ in tips:   # show where the camera sees the fingertip
+                cv2.circle(canvas, (int(tip[0]), int(tip[1])), 14, (255, 255, 255), 3)
 
         if args.headless:
             if args.max_frames and n >= args.max_frames:
                 break
             continue
-        cv2.imshow(MONITOR, view)
+        if not single:
+            cv2.imshow(MONITOR, view)
         if use_projector:
             cv2.imshow(PROJECTOR, canvas)
         key = cv2.waitKey(1) & 0xFF
@@ -214,8 +265,8 @@ def main():
             b = next(b for b in buttons if b.key == names[chr(key)])
             b.toggled = not b.toggled
         elif key == ord("c") and use_projector:
-            calib = calibrate_auto(cap, proj_size, args.calibration) or calib
-        elif key == ord("m") and use_projector:
+            calib = calibrate_auto(cap, proj_size, args.calibration, preview=not single) or calib
+        elif key == ord("m") and use_projector and not single:
             calib = calibrate_manual(cap, proj_size, args.calibration) or calib
 
     engine.close()
