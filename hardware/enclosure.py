@@ -1,14 +1,17 @@
 """Derma bedside unit: parametric enclosure in a clean, Apple-like style.
 
 Holds a Mac mini (M4) on its dock, an Arduino Uno, a GeeekPi 7" 1024x600 capacitive touch display
-(with its dual speakers), and a projector + camera behind the front.
+(with its dual speakers) and a camera behind the front, and a TOPTRO TP2 upright mini projector
+standing in a dock on top.
 
 Design:
   - one flat front panel; the screen sits flush in it with an even 2 cm border
   - big rounded corners, plain sides, no screws on the outside: the front holds on with 8 magnets
     and lines up on 4 pins
   - perforated hole grids on the back and top for air; air comes in through the recessed base
-  - centred projection window and a small camera dot above the screen
+  - a small camera dot centred above the screen
+  - the projector stands in a shallow dock on the roof, held by its own 1/4" tripod thread, with its
+    cables going down through the roof; its head turns freely to aim at the bed
 
 Writes hardware/stl/derma_body.stl and hardware/stl/derma_front_cover.stl.
 Units are mm. X = width, Y = depth (0 = front face of the body, + towards the back), Z = height.
@@ -44,14 +47,13 @@ DOCK_H = 26.0                      # measure your dock
 STACK_CLR = 1.0
 RAIL_H = 4.0
 
-# Front openings
-# Projector (sits on the top shelf, lens facing the front). Fill in yours.
-PROJ_BODY_W, PROJ_BODY_D, PROJ_BODY_H = 90.0, 135.0, 60.0   # width x depth (front to back) x height
-LENS_DIA = 36.0                    # lens diameter
-LENS_X_OFF = 0.0                   # lens centre left(-)/right(+) of the projector's centre
-LENS_Z_OFF = 30.0                  # lens centre height above the projector's base
-PROJ_CLR = 8.0                     # air gap around the projector
-PROJ_D = LENS_DIA + 6.0            # projection window in the front
+# Projector: TOPTRO TP2 upright mini projector, listed 3.54" x 5.31" x 7" (90 x 135 x 178 mm).
+# At 178 mm tall it can't go inside without making the box too big for a printer bed, so it stands
+# in a dock on the roof. The dock is square, so the projector fits either way round.
+PROJ_A, PROJ_B = 90.0, 135.0       # projector footprint
+DOCK_CLR = 1.5                     # clearance around the projector's base in the dock
+DOCK_DEPTH = 5.0                   # how deep the dock is
+TRIPOD_D = 7.0                     # hole for a 1/4"-20 screw into the projector's tripod thread
 CAM_D = 8.0                        # camera dot (the lens sits right behind it)
 
 # Arduino Uno
@@ -68,23 +70,24 @@ FOOT = 6.0                         # recessed base height (gives the "floating" 
 FOOT_INSET = 14.0
 # ========================================================================
 
-W = round(max(DISP_W + 2 * DISP_CLR + 2 * BORDER, PROJ_BODY_W + 2 * (WALL + PROJ_CLR)))
+PAD = max(PROJ_A, PROJ_B) + 2 * DOCK_CLR          # square dock on the roof
+W = round(max(DISP_W + 2 * DISP_CLR + 2 * BORDER, PAD + 2 * 22.0))
 CX = W / 2
 COVER_T = DISP_T + LEDGE                           # front panel thickness
 MM_Y0 = 30.0
-D = max(MM_Y0 + MM_D + 2 * STACK_CLR + 6.0, RIM_D + 2 + PROJ_BODY_D + PROJ_CLR + WALL)
+D = max(MM_Y0 + MM_D + 2 * STACK_CLR + 6.0, PAD + 2 * 10.0)
 DOCK_Z0 = WALL + RAIL_H
 MM_Z0 = DOCK_Z0 + DOCK_H
 MM_Z1 = MM_Z0 + MM_H
 DISP_Z0 = BORDER                                   # screen sits BORDER above the bottom edge
 DISP_Z1 = DISP_Z0 + DISP_H + 2 * DISP_CLR
 DECK_Z = MM_Z1 + 9.0
-TOP_SHELF_Z = max(DECK_Z + 38.0, DISP_Z1 + 12.0 - LENS_Z_OFF - 3 + PROJ_D / 2)   # Uno fits under it
-LENS_Z = TOP_SHELF_Z + 3 + LENS_Z_OFF
-LENS_X = CX + LENS_X_OFF
-H = round(max(LENS_Z + PROJ_D / 2 + 18.0, TOP_SHELF_Z + 3 + PROJ_BODY_H + PROJ_CLR + WALL))
-CAM_Z = LENS_Z
-CAM_X = LENS_X + PROJ_D / 2 + 18.0
+UNO_TOP = DECK_Z + 3 + STAND_H + 20.0                # board + headers + wires
+ROOF_T = DOCK_DEPTH + 3.0                          # roof is thicker where the dock is
+H = round(max(DISP_Z1 + BORDER, UNO_TOP + ROOF_T + 4.0))   # even 2 cm border above the screen too
+CAM_Z = DISP_Z1 + BORDER / 2
+CAM_X = CX
+PAD_X0, PAD_Y0 = CX - PAD / 2, (D + RIM_D) / 2 - PAD / 2
 UNO_X, UNO_Y = W - WALL - 62.0, D - WALL - 6.0
 
 # magnet + pin positions on the rim face (x, z), shared by body and cover
@@ -172,13 +175,8 @@ def build_body() -> Manifold:
         x, y = uno_point(bx, by)
         parts.append(cyl_z(x, y, STAND_OD / 2, DECK_Z + 3, DECK_Z + 3 + STAND_H))
 
-    shelf_y1 = min(D - WALL + 0.5, RIM_D + 2 + PROJ_BODY_D + 2)
-    parts.append(box(WALL - 0.5, W - WALL + 0.5, RIM_D - 0.5, shelf_y1, TOP_SHELF_Z, TOP_SHELF_Z + 3))
-    # low guides so the projector sits centred on the lens window
-    px0 = LENS_X - LENS_X_OFF - PROJ_BODY_W / 2
-    parts += [box(px0 - 4, px0 - 0.5, RIM_D + 10, shelf_y1 - 10, TOP_SHELF_Z + 3, TOP_SHELF_Z + 9),
-              box(px0 + PROJ_BODY_W + 0.5, px0 + PROJ_BODY_W + 4, RIM_D + 10, shelf_y1 - 10,
-                  TOP_SHELF_Z + 3, TOP_SHELF_Z + 9)]
+    # thicker roof under the projector dock
+    parts.append(rbox_z(PAD_X0 - 6, PAD_X0 + PAD + 6, PAD_Y0 - 6, PAD_Y0 + PAD + 6, H - ROOF_T, H - 1, 12))
 
     # recessed base: hollow plinth with round intake holes around its sides
     foot = rbox_z(FOOT_INSET, W - FOOT_INSET, FOOT_INSET, D - FOOT_INSET, -FOOT, 0.5, 12)
@@ -205,10 +203,15 @@ def build_body() -> Manifold:
                (CX - 58, CX + 58, MM_Z0 + 4, MM_Z0 + 38),                                   # Mac mini
                (UNO_X - 2, W - WALL - 8, DECK_Z + 3 + STAND_H, DECK_Z + 3 + STAND_H + 18)]  # Arduino
     cuts += [rbox_y(a, b, yb0, yb1, c, d, 4) for a, b, c, d in windows]
-    grid = hole_grid(24.0, W - 24.0, DECK_Z + 3 + STAND_H + 26, H - 22.0)
+    grid = hole_grid(24.0, UNO_X - 10, DECK_Z + 3, H - 22.0)
     cuts += [cyl_y(a, b, 2.0, yb0, yb1, 16) for a, b in grid]
-    # top: perforated grid over the back two thirds (exhaust)
-    cuts += [cyl_z(a, b, 2.0, H - WALL - 1, H + 1, 16) for a, b in hole_grid(28.0, W - 28.0, 60.0, D - 22.0)]
+    # roof: the projector dock (shallow rounded pocket), tripod screw hole, cable hole, slim vent strips
+    cuts.append(rbox_z(PAD_X0, PAD_X0 + PAD, PAD_Y0, PAD_Y0 + PAD, H - DOCK_DEPTH, H + 1, 10))
+    cuts.append(cyl_z(CX, PAD_Y0 + PAD / 2, TRIPOD_D / 2, H - ROOF_T - 1, H + 1, 32))
+    cuts.append(rbox_z(CX - 28, CX + 28, PAD_Y0 + PAD - 34, PAD_Y0 + PAD - 12, H - ROOF_T - 1, H + 1, 8))
+    for x0, x1 in ((24.0, PAD_X0 - 10), (PAD_X0 + PAD + 10, W - 24.0)):
+        if x1 - x0 > 8:
+            cuts += [cyl_z(a, b, 2.0, H - WALL - 1, H + 1, 16) for a, b in hole_grid(x0, x1, 40.0, D - 22.0)]
     # magnets and alignment holes in the rim face
     cuts += [cyl_y(x, z, MAGNET_D / 2 + 0.15, -1, MAGNET_T + 0.2) for x, z in MAGNETS]
     cuts += [cyl_y(x, z, PIN_D / 2 + 0.25, -1, PIN_L + 1) for x, z in PINS]
@@ -226,15 +229,11 @@ def build_cover() -> Manifold:
     cuts = [
         box(sx0, sx1, y0 - 1, y0 + DISP_T, DISP_Z0, DISP_Z1),                                # screen recess, flush
         box(sx0 + LEDGE, sx1 - LEDGE, y0 - 1, 1, DISP_Z0 + LEDGE, DISP_Z1 - LEDGE),            # cables through the ledge
-        cyl_y(LENS_X, LENS_Z, PROJ_D / 2, y0 - 1, 1),
         cyl_y(CAM_X, CAM_Z, CAM_D / 2, y0 - 1, 1, 32),
         cyl_y(CAM_X, CAM_Z, 9.0, y0 + 2.0, 1, 32),                                            # camera lens pocket
     ]
     cuts += [cyl_y(x, z, MAGNET_D / 2 + 0.15, -MAGNET_T - 0.2, 1) for x, z in MAGNETS]
     cover = plate - holes(cuts)
-    # soft chamfer around the projection window
-    cover -= Manifold.cylinder(2.0, PROJ_D / 2 + 2.0, PROJ_D / 2, SEG).rotate([-90, 0, 0]).translate(
-        [LENS_X, y0 - 0.01, LENS_Z])
     # alignment pins on the back
     cover += union([cyl_y(x, z, PIN_D / 2, -0.5, PIN_L) for x, z in PINS])
     return cover
