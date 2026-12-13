@@ -21,7 +21,7 @@ import numpy as np
 
 from .patient.animals import PRESSURE_POINTS, TURN_MINUTES, AnimalTracker, AnimalWorker, animal_warnings
 from .patient.body import OutlineExtractor
-from .sensors.mat import MatReader, PressureModel
+from .sensors.mat import MatReader, PressureModel, estimate_grid, load_warnings
 from .vision import PoseResult
 from .patient.guidance import check_position, guide_for, trunk_twist
 from .patient.posture import (UNKNOWN, ZONES, BodyGeometry, MovementTracker, PostureReading,
@@ -174,6 +174,8 @@ class Engine:
         self.pressure = PressureModel(self.mat.w, self.mat.h, lower_only=getattr(self.mat, "lower_only", True))
         self._mat_seq = -1
         self._mat_status = self.mat.status
+        self._load_posture: str | None = None   # one-sensor mat: the last position the camera saw
+        self._in_bed: bool | None = None
         self.clock = clock
         self.smoother = PostureSmoother()
         self.monitor = RepositionMonitor(turn_minutes, clock=clock)
@@ -297,6 +299,17 @@ class Engine:
         warnings += animal_warnings(animal_species, animal_still)
 
         seq, grid = self.mat.latest()
+        load_mode = getattr(self.mat, "mode", "grid") == "load"
+        if load_mode:                            # one load sensor: where its weight presses comes from the position
+            if posture != UNKNOWN:
+                self._load_posture = posture
+            sensor = self.mat.load_now
+            if seq != self._mat_seq:
+                grid = estimate_grid(sensor.level, self._load_posture or "supine", self.pressure.w, self.pressure.h)
+            if self._in_bed is not None and sensor.in_bed != self._in_bed:
+                self.log.write("mat", "Bed sensor: someone is in the bed" if sensor.in_bed
+                               else "Bed sensor: the bed is empty", now)
+            self._in_bed = sensor.in_bed
         if grid is not None and grid.shape != (self.pressure.h, self.pressure.w):
             self.pressure = PressureModel(grid.shape[1], grid.shape[0],     # the mat turned out another size
                                           lower_only=getattr(self.mat, "lower_only", True))
@@ -314,7 +327,9 @@ class Engine:
         mat_regions = []
         if status in ("live", "simulated", "stale"):
             mat_regions = self.pressure.summary(self.monitor.interval)
-            warnings += self.pressure.warnings(self.monitor.interval)
+            warnings += self.pressure.warnings(self.monitor.interval, estimated=load_mode)
+            if load_mode and posture == UNKNOWN:     # the camera can't see the patient: the bed sensor still can
+                warnings += load_warnings(self.mat.load_now, self.monitor.interval, now)
         checks = check_position(posture, geom, trunk_twist(res.landmarks, aspect))
 
         for e in self.monitor.events[self._n_events:]:
@@ -410,7 +425,8 @@ def state_dict(s: FrameState, eng: Engine) -> dict:
 
 def _mat_state(s: FrameState, eng: Engine) -> dict:
     mat, pm = eng.mat, eng.pressure
-    has = mat.status in ("live", "simulated", "stale") and mat.grid is not None
+    load = getattr(mat, "load_now", None) if getattr(mat, "mode", "grid") == "load" else None
+    has = mat.status in ("live", "simulated", "stale") and (mat.grid is not None or load is not None)
     regions = []
     if has:
         for r in s.mat_regions:
@@ -430,6 +446,10 @@ def _mat_state(s: FrameState, eng: Engine) -> dict:
         "lower_only": pm.lower_only, "counted_from": pm.start,
         "peak": _r(float(pm.grid[pm.start:].max(initial=0)), 3) if has else None,
         "load_limit": eng.monitor.interval,
+        "mode": getattr(mat, "mode", "grid"),
+        "sensor": load.state() if load is not None else None,          # one load sensor
+        "estimated": load is not None,                                  # the map is worked out, not measured
+        "estimated_from": (eng._load_posture or "supine") if load is not None else None,
     }
 
 

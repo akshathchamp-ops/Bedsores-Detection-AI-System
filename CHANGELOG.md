@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.9.0
+- Open Wound Detection: a camera-only edition with no pressure mat, in its own folder (`open-wound-detection/`, with a guide and `start.command`). Terminal says "Starting Open Wound Detection". The screen is one big **Check wound** button, the result first, and tips for a good picture. `derma-ui --edition wound`.
+- Easier to use: the page starts in Easy view (the picture, a few big buttons, the position and the alerts), with a short "How it works" guide on the first run (`?` brings it back). Detailed view in Settings shows the status chips and keyboard hints.
+- Pressure mat that is one big strain gauge (a load cell, for example through an HX711): read automatically, labelled or raw, kg, g, lb or counts. It learns its zero and which way weight moves it, ignores one-off wrong readings and the sensor's own noise, follows slow drift, and remembers all of it between runs. It shows in bed or not, how long the patient has been still, each movement and a 60-second load graph, and warns when nobody has moved for a turn interval. The whole mat shows pressure: the spots are estimated from the position the camera sees and are marked "est.", since one sensor can't measure where the weight is. Zero re-zeroes it. `--mat sim-load` to try it.
+- Hand control works from much further away: when the hand model misses a small, far-away hand, it looks again at a close-up around each wrist the body pose sees (hands about twice as far away), followed from frame to frame so it stays fast. The cursor follows the hand in a box in front of the body, so small arm movements cover the whole screen from anywhere in the room, mirrored the natural way when facing the camera. The hand points are drawn on the video (`J`).
+
 ## 2.8.0
 - Pressure mat panel under the video, much bigger: the bed seen from above (head left, feet right), a smooth live heat map with a body outline, the hottest spot marked with its value, each zone outlined in its colour, a card per zone (level and minutes under pressure, the longest one pulsing), highest pressure, longest under pressure and a 2-minute history.
 - Only the lower body counts: sacrum, hips, thighs, calves and heels. Head, shoulders and back are still shown on the map but never build up load or alerts (`--mat-whole-body` to count everything). Calves are split into left and right.

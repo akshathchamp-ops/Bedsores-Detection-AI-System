@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-edition="bedside">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,57 +8,58 @@
 <link rel="preload" href="fonts/JetBrainsMono-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="simple">
 <header class="top">
-  <div class="brand"><b>Derma</b><span>Bedside monitor</span></div>
+  <div class="brand"><b id="brand-name">Derma</b><span id="brand-sub">Bedside monitor</span></div>
   <span class="pill" id="pill"><i></i><span>Starting</span></span>
-  <div class="status">
+  <div class="status detail-only">
     <span class="chip" id="chip-cam"><i class="dot"></i><span>Starting camera</span></span>
-    <span class="chip" id="chip-mat"><i class="dot"></i><span>Mat</span></span>
+    <span class="chip bedside-only" id="chip-mat"><i class="dot"></i><span>Mat</span></span>
     <span class="chip" id="chip-voice" hidden><i class="dot"></i><span>Voice</span><i class="lvl-meter" id="voice-lvl"></i></span>
+    <span class="chip mono" id="chip-fps">-- fps</span>
   </div>
+  <span class="grow"></span>
   <div class="actions">
-    <button class="btn" id="btn-turn" title="Press after turning the patient: the turn timer starts again">Patient turned <kbd>T</kbd></button>
-    <button class="btn" id="btn-scan" title="Find and outline a wound in the current picture">Scan wound <kbd>S</kbd></button>
-    <button class="btn" id="btn-present" title="The whole app on the whole screen">Full screen <kbd>P</kbd></button>
-    <button class="btn" id="btn-settings" title="Display options, patient settings, pressure details, log">Settings <kbd>O</kbd></button>
+    <button class="btn big bedside-only" id="btn-turn" title="Press after turning the patient: the turn timer starts again">Patient turned <kbd>T</kbd></button>
+    <button class="btn big" id="btn-scan" title="Find and outline a wound in the picture">Check wound <kbd>S</kbd></button>
+    <button class="btn big" id="btn-present" title="The whole app on the whole screen">Full screen <kbd>P</kbd></button>
+    <button class="btn big" id="btn-settings" title="Camera, display options, patient settings, details">Settings <kbd>O</kbd></button>
+    <button class="btn big round" id="btn-help" title="How it works">?</button>
   </div>
 </header>
 
 <main class="grid">
   <section class="stage">
-    <div class="toolbar">
-      <div class="cam-pick">
-        <button class="btn small ghost" id="btn-cam" title="Choose the camera"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h8.5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm9.5 2.2 3.5-2v6.6l-3.5-2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span id="cam-name">Camera</span><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><kbd>C</kbd></button>
-        <div class="menu" id="cam-menu" hidden></div>
-      </div>
-      <span class="sep"></span>
-      <label class="tog"><input type="checkbox" id="l-follow" checked> Follow <kbd>F</kbd></label>
-      <label class="tog"><input type="checkbox" id="l-skeleton" checked> Body points <kbd>K</kbd></label>
-      <label class="tog"><input type="checkbox" id="l-zones" checked> Pressure spots <kbd>Z</kbd></label>
-      <span class="grow"></span>
-      <button class="btn small ghost" id="btn-pause" title="Freeze the picture">Pause <kbd>Space</kbd></button>
-    </div>
     <div class="viewport" id="viewport">
       <img id="video" alt="">
       <canvas id="overlay"></canvas>
       <div class="vp-tag" id="vp-tag" hidden><span id="vp-posture"></span></div>
-      <div class="vp-zoom mono" id="vp-zoom" hidden></div>
-      <div class="vp-msg" id="vp-msg"><b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span></div>
+      <div class="vp-zoom mono detail-only" id="vp-zoom" hidden></div>
+      <div class="vp-hint" id="vp-hint" hidden></div>
+      <div class="vp-msg" id="vp-msg"><b id="vp-start">Starting camera</b><span>Loading the AI models. The first run downloads them (about 20 MB).</span></div>
     </div>
-    <div class="panel mat" id="mat-panel">
+    <div class="panel mat bedside-only" id="mat-panel">
       <div class="panel-h">
         <span>Pressure mat <span class="meta" id="mat-meta"></span></span>
         <span class="row"><span class="seg" id="mat-mode"><button data-m="pressure" class="on">Pressure now</button><button data-m="load">Time under pressure</button></span>
-        <button class="btn small" id="btn-mat-zero" title="Sets every sensor to 0 right now. Use it with nobody on the mat.">Zero</button></span>
+        <button class="btn small" id="btn-mat-zero" title="Sets the mat to 0 right now. Press it with nobody on the mat.">Zero</button></span>
       </div>
       <div class="mat-b" id="mat">
-        <div class="bed"><canvas id="heat"></canvas><div class="mat-empty" id="mat-empty" hidden></div></div>
+        <div class="bed"><canvas id="heat"></canvas><div class="mat-empty" id="mat-empty" hidden></div>
+          <div class="legend-bar"><span>Low</span><i></i><span>High</span></div></div>
         <div class="mzones" id="mat-zones"></div>
         <div class="mstats">
-          <div class="mstat"><span class="k">Highest pressure</span><span class="v" id="ms-peak">--</span><span class="s" id="ms-where"></span></div>
-          <div class="mstat"><span class="k">Longest under pressure</span><span class="v" id="ms-long">--</span><span class="s" id="ms-long-where"></span></div>
-          <div class="mstat"><span class="k">Last 2 minutes</span><canvas id="ms-spark"></canvas></div>
+          <div class="grid-only">
+            <div class="mstat"><span class="k">Highest pressure</span><span class="v" id="ms-peak">--</span><span class="s" id="ms-where"></span></div>
+            <div class="mstat"><span class="k">Longest under pressure</span><span class="v" id="ms-long">--</span><span class="s" id="ms-long-where"></span></div>
+            <div class="mstat"><span class="k">Last 2 minutes</span><canvas id="ms-spark"></canvas></div>
+          </div>
+          <div class="load-only">
+            <div class="mstat"><span class="k">On the bed</span><span class="v" id="ls-value">--</span>
+              <div class="meter"><i id="ls-meter"></i></div><span class="s" id="ls-bed">--</span></div>
+            <div class="mstat"><span class="k">Lying still for</span><span class="v" id="ls-still">--</span><span class="s" id="ls-move"></span></div>
+            <div class="mstat"><span class="k">Sensor, last minute</span><canvas id="ls-wave"></canvas></div>
+          </div>
           <div class="mat-note" id="mat-note"></div>
         </div>
       </div>
@@ -66,24 +67,34 @@
   </section>
 
   <aside class="side">
+    <button class="bigscan wound-only" id="btn-scan-big" title="Find, outline and measure the wound in the picture (S)">
+      <svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <span><b>Check wound</b><small id="scan-sub">Point the camera at the wound, hold still, press here</small></span>
+    </button>
+
+    <div class="panel wound-only" id="wound-first">
+      <div class="panel-h">Wound <span class="meta" id="wound-first-meta"></span></div>
+      <div class="panel-b" id="wound-first-b"></div>
+    </div>
+
     <button class="nurse" id="btn-nurse" title="Sounds a loud alarm: Bedsore pain alert (N)">
       <svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.6L4.3 16a.7.7 0 0 0 .6 1h14.2a.7.7 0 0 0 .6-1L18 12.6V9a6 6 0 0 0-6-6Zm-2.2 15.5a2.3 2.3 0 0 0 4.4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-      <span><b>Call nurse</b><small id="nurse-sub">Bedsore pain? Press here, say "help", or wave at the camera</small></span>
+      <span><b>Call nurse</b><small id="nurse-sub">Pain? Press here, say "help", or wave at the camera</small></span>
       <i class="wave" id="wave-meter"></i>
     </button>
 
-    <div class="panel">
+    <div class="panel bedside-only">
       <div class="panel-h">Position <span class="meta" id="pos-meta"></span></div>
       <div class="panel-b" id="pos"></div>
       <div class="panel-b checks" id="checks"></div>
     </div>
 
-    <div class="panel" id="alerts-panel">
+    <div class="panel bedside-only" id="alerts-panel">
       <div class="panel-h">Alerts <span class="meta" id="alerts-meta"></span></div>
       <div class="panel-b" id="alerts"></div>
     </div>
 
-    <div class="panel" id="wound-panel" hidden>
+    <div class="panel bedside-only" id="wound-panel" hidden>
       <div class="panel-h">Wound <span class="meta" id="wound-meta"></span></div>
       <div class="panel-b" id="wound"></div>
     </div>
@@ -92,63 +103,111 @@
       <div class="panel-h">Animal <span class="meta" id="animal-meta"></span></div>
       <div class="panel-b" id="animal"></div>
     </div>
+
+    <div class="panel wound-only">
+      <div class="panel-h">For a good check</div>
+      <div class="panel-b"><ul class="tips">
+        <li>Good light, no flash glare</li>
+        <li>About 30 cm away, the whole wound in view</li>
+        <li>Hold still while it checks (5-20 s)</li>
+        <li>Check again each day to see if it is healing</li>
+      </ul><div class="faint" style="margin-top:8px">Derma helps you look; it is not a doctor. Show any open wound to a nurse or doctor.</div></div>
+    </div>
   </aside>
 </main>
 
 <!-- settings and details: everything that is not needed at a glance -->
 <div class="scrim" id="scrim" hidden></div>
 <aside class="drawer" id="drawer" hidden>
-  <div class="drawer-h"><b>Settings and details</b><button class="btn" id="btn-close-settings">Close <kbd>O</kbd></button></div>
+  <div class="drawer-h"><b>Settings</b><button class="btn" id="btn-close-settings">Close <kbd>O</kbd></button></div>
   <div class="drawer-b">
+    <section>
+      <h3>View</h3>
+      <span class="seg big" id="view-mode"><button data-v="simple">Easy</button><button data-v="detailed">Detailed</button></span>
+      <div class="faint" style="margin-top:6px">Easy shows only what you need. Detailed adds the status chips, keyboard keys and numbers.</div>
+    </section>
+    <section>
+      <h3>Camera</h3>
+      <div class="row wrap">
+        <div class="cam-pick">
+          <button class="btn small" id="btn-cam" title="Choose the camera"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h8.5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm9.5 2.2 3.5-2v6.6l-3.5-2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span id="cam-name">Camera</span><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><kbd>C</kbd></button>
+          <div class="menu" id="cam-menu" hidden></div>
+        </div>
+        <button class="btn small" id="btn-pause" title="Freeze the picture">Pause <kbd>Space</kbd></button>
+      </div>
+    </section>
     <section>
       <h3>Show on the video</h3>
       <div class="togs">
+        <label class="tog"><input type="checkbox" id="l-follow" checked> Follow the patient (zoom in) <kbd>F</kbd></label>
+        <label class="tog"><input type="checkbox" id="l-skeleton" checked> Body points <kbd>K</kbd></label>
+        <label class="tog"><input type="checkbox" id="l-handpts" checked> Hand points <kbd>J</kbd></label>
+        <label class="tog bedside-only"><input type="checkbox" id="l-zones" checked> Pressure spots <kbd>Z</kbd></label>
+        <label class="tog bedside-only"><input type="checkbox" id="l-labels"> Names on pressure spots <kbd>L</kbd></label>
         <label class="tog"><input type="checkbox" id="l-wound" checked> Wound outline <kbd>W</kbd></label>
         <label class="tog"><input type="checkbox" id="l-animals" checked> Animals <kbd>A</kbd></label>
-        <label class="tog"><input type="checkbox" id="l-labels"> Names on pressure spots <kbd>L</kbd></label>
         <label class="tog"><input type="checkbox" id="l-mirror"> Mirror picture <kbd>M</kbd></label>
-        <label class="tog" id="tog-hands" hidden><input type="checkbox" id="l-hands" checked> Hand control (point and hold) <kbd>H</kbd></label>
+      </div>
+    </section>
+    <section>
+      <h3>Control without touching</h3>
+      <div class="togs">
+        <label class="tog" id="tog-hands" hidden><input type="checkbox" id="l-hands" checked> Hand control: point one finger, hold it on a button <kbd>H</kbd></label>
         <label class="tog"><input type="checkbox" id="l-wave" checked> Wave at the camera to call the nurse (both hands to stop)</label>
         <label class="tog"><input type="checkbox" id="l-voice-web"> Voice in this browser if the computer's microphone can't be used (Chrome sends the audio to Google)</label>
-        <label class="tog" id="tog-guard" hidden title="Shows markers in the corners so the camera can find this screen and black it out"><input type="checkbox" id="l-guard-on"> Screen guard (camera sees this screen) <kbd>G</kbd></label>
+        <label class="tog" id="tog-guard" hidden title="Shows markers in the corners so the camera can find this screen and black it out"><input type="checkbox" id="l-guard-on"> Screen guard (the camera sees this screen) <kbd>G</kbd></label>
       </div>
     </section>
     <section>
       <h3>Patient</h3>
-      <div class="field"><label for="in-turn">Turn every</label>
+      <div class="field bedside-only"><label for="in-turn">Turn every</label>
         <div class="row"><input class="input mono" id="in-turn" type="number" min="5" max="480" step="5"><span class="muted">min</span></div></div>
       <div class="field"><label for="in-scale">Wound scale</label>
-        <div class="row"><input class="input mono" id="in-scale" type="number" min="1" step="0.1" placeholder="not set"><span class="muted">px/cm</span></div></div>
+        <div class="row"><input class="input mono" id="in-scale" type="number" min="1" step="0.1" placeholder="not set"><span class="muted">pixels per cm</span></div></div>
       <div class="field"><label>Wound sites</label><div class="sites" id="sites"></div></div>
       <div class="field"><span></span>
         <div class="row"><select class="input" id="in-site"></select><button class="btn small" id="btn-site">Add</button></div></div>
     </section>
-    <section>
-      <h3>Time on each pressure spot <span class="faint">minutes bearing weight</span></h3>
-      <div id="zones"></div>
-    </section>
-    <section>
-      <h3>Measurements</h3>
-      <div class="metrics" id="metrics"></div>
-    </section>
-    <section>
-      <h3>System</h3>
-      <div class="sys">
-        <span class="chip mono" id="chip-fps">-- fps</span>
-        <span class="chip" id="chip-screen" hidden><i class="dot"></i><span>Screen guard</span></span>
-        <span class="chip" id="chip-touch" hidden><i class="dot"></i><span>Touch</span></span>
-        <span class="chip" id="chip-cls"><i class="dot"></i><span>Classifier</span></span>
-        <span class="chip" id="chip-animal"><i class="dot"></i><span>Animal model</span></span>
-        <span class="chip" id="chip-scan"><i class="dot"></i><span>Gemma idle</span></span>
-      </div>
-      <div class="faint mono" id="frame-meta" style="margin-top:6px"></div>
-    </section>
-    <section class="events">
-      <h3>Log <span class="faint" id="events-meta"></span></h3>
-      <table id="events"></table>
-    </section>
+    <details class="more">
+      <summary>More details</summary>
+      <section class="bedside-only">
+        <h3>Time on each pressure spot <span class="faint">minutes bearing weight</span></h3>
+        <div id="zones"></div>
+      </section>
+      <section>
+        <h3>Measurements</h3>
+        <div class="metrics" id="metrics"></div>
+      </section>
+      <section>
+        <h3>System</h3>
+        <div class="sys">
+          <span class="chip mono" id="chip-fps2">-- fps</span>
+          <span class="chip" id="chip-screen" hidden><i class="dot"></i><span>Screen guard</span></span>
+          <span class="chip" id="chip-touch" hidden><i class="dot"></i><span>Touch</span></span>
+          <span class="chip" id="chip-cls"><i class="dot"></i><span>Classifier</span></span>
+          <span class="chip" id="chip-animal"><i class="dot"></i><span>Animal model</span></span>
+          <span class="chip" id="chip-scan"><i class="dot"></i><span>Gemma idle</span></span>
+        </div>
+        <div class="faint mono" id="frame-meta" style="margin-top:6px"></div>
+        <div class="faint mono" id="mat-raw" style="margin-top:4px"></div>
+      </section>
+      <section class="events">
+        <h3>Log <span class="faint" id="events-meta"></span></h3>
+        <table id="events"></table>
+      </section>
+    </details>
   </div>
 </aside>
+
+<!-- how it works: shown on the first start and with the ? button -->
+<div class="guide" id="guide" hidden>
+  <div class="guide-b">
+    <h2 id="guide-title">How Derma works</h2>
+    <ol class="guide-steps" id="guide-steps"></ol>
+    <p class="guide-extra" id="guide-extra"></p>
+    <button class="btn primary big" id="btn-guide-ok">Got it</button>
+  </div>
+</div>
 
 <!-- nurse alarm -->
 <div class="alarm" id="alarm" hidden>

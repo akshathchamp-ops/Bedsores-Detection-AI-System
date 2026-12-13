@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "derma"
-version = "2.8.0"
+version = "2.9.0"
 description = "Camera + projector assistant for bedsores (pressure injuries) and open wounds. Research prototype."
 readme = "README.md"
 requires-python = ">=3.10"

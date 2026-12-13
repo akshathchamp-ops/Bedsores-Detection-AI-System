@@ -10,7 +10,7 @@ const POSTURE_NAMES = {
 };
 const pname = (p) => POSTURE_NAMES[p] || p;
 const nextName = (p) => (p === "left lateral" || p === "right lateral") ? `${pname(p)}, 30° tilt` : pname(p);
-const KIND = { posture: "Position", scan: "Scan", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings", animal: "Animal", mat: "Mat" };
+const KIND = { posture: "Position", scan: "Wound", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings", animal: "Animal", mat: "Mat" };
 const TISSUE = [["granulation", "#C2413B"], ["slough", "#E3B341"], ["necrotic", "#2B2B2B"], ["epithelial", "#E9A6B5"], ["other", "#CFCFC9"]];
 const SKELETON = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32]];
 // thin lines between the other tracked points: face, hands, feet
@@ -48,12 +48,61 @@ function bodyPoints(lm) {
   }
   return out;
 }
+// the 21 points of a hand: thumb, fingers, palm
+const HAND = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [9, 10], [10, 11], [11, 12],
+  [13, 14], [14, 15], [15, 16], [0, 17], [17, 18], [18, 19], [19, 20], [5, 9], [9, 13], [13, 17]];
 const RISK = (r) => r >= 1 ? "#DC2626" : r >= 0.6 ? "#D97706" : "#16A34A";
 const riskClass = (r) => r >= 1 ? "bad" : r >= 0.6 ? "warn" : "ok";
 
 let S = null;            // latest state
 let sseOk = false;
 let synced = false;      // toggles sent to the server since this connection opened
+
+/* ---------- edition (bedside, or camera-only Open Wound Detection) and easy / detailed view ---------- */
+const EDITION = document.documentElement.dataset.edition || "bedside";
+const WOUND = EDITION === "wound";
+const START_TEXT = WOUND ? "Starting Open Wound Detection" : "Starting Derma";
+if (WOUND) {
+  document.title = "Open Wound Detection";
+  setText($("brand-name"), "Open Wound Detection");
+  setText($("brand-sub"), "Camera only");
+  setText($("nurse-sub"), 'Need help? Press here, say "help", or wave at the camera');
+}
+setText($("vp-start"), START_TEXT);
+let viewMode = localStorage.getItem("view") || "simple";
+function setView(v) {
+  viewMode = v === "detailed" ? "detailed" : "simple";
+  localStorage.setItem("view", viewMode);
+  document.body.classList.toggle("simple", viewMode === "simple");
+  for (const b of $("view-mode").children) b.classList.toggle("on", b.dataset.v === viewMode);
+}
+$("view-mode").onclick = (e) => { const b = e.target.closest("button[data-v]"); if (b) setView(b.dataset.v); };
+setView(viewMode);
+
+const GUIDE = WOUND ? {
+  title: "How Open Wound Detection works",
+  steps: [["Point the camera at the wound", "Good light, about 30 cm away. Only a camera is needed."],
+    ["Press Check wound", "It outlines the wound and tells you what kind it is, how big, and the stage of a bedsore."],
+    ["Check again every day", "It keeps each check and shows whether the wound is getting smaller."]],
+  extra: "No mouse? Point one finger at the camera and hold it on a button. Derma helps you look; it is not a doctor.",
+} : {
+  title: "How Derma works",
+  steps: [["Point the camera at the bed", "Derma finds the patient and shows how they are lying and when to turn them."],
+    ["Turn the patient when it says", "Then press Patient turned. The pressure mat shows where the body presses."],
+    ['Need the nurse? Press the red button, say "help", or wave', 'Say "stop" or wave both hands to stop the alarm.']],
+  extra: "No mouse? Point one finger at the camera and hold it on a button. Everything else is under Settings.",
+};
+setText($("guide-title"), GUIDE.title);
+setHTML($("guide-steps"), GUIDE.steps.map(([b, t], i) => `<li class="${!WOUND && i === 2 ? "red" : ""}"><span class="n">${i + 1}</span><div><b>${esc(b)}</b><span>${esc(t)}</span></div></li>`).join(""));
+setText($("guide-extra"), GUIDE.extra);
+function setGuide(on) {
+  $("guide").hidden = !on;
+  if (!on) localStorage.setItem("guide-seen-" + EDITION, "1");
+}
+$("btn-help").onclick = () => setGuide(true);
+$("btn-guide-ok").onclick = () => setGuide(false);
+$("guide").onclick = (e) => { if (e.target === $("guide")) setGuide(false); };
+if (!localStorage.getItem("guide-seen-" + EDITION)) setGuide(true);
 
 /* ---------- formatting ---------- */
 function hms(min) {
@@ -98,6 +147,7 @@ async function act(action, extra = {}) {
   } catch (e) { /* the state stream will show the connection error */ }
 }
 $("btn-scan").onclick = () => act("scan");
+$("btn-scan-big").onclick = () => act("scan");
 $("btn-turn").onclick = () => act("turn");
 $("btn-pause").onclick = () => act("pause", { value: !(S && S.camera && S.camera.paused) });
 $("btn-present").onclick = () => togglePresent();
@@ -119,7 +169,7 @@ document.addEventListener("click", (e) => {
 });
 
 /* ---------- toggles and keys ---------- */
-const TOGGLES = { f: "l-follow", k: "l-skeleton", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror", a: "l-animals", g: "l-guard-on", h: "l-hands" };
+const TOGGLES = { f: "l-follow", k: "l-skeleton", j: "l-handpts", z: "l-zones", w: "l-wound", l: "l-labels", m: "l-mirror", a: "l-animals", g: "l-guard-on", h: "l-hands" };
 const ON_CHANGE = {
   "l-guard-on": (on) => { act("guard", { value: on }); adapt.reset(); layoutMarkers(); },
   "l-hands": (on) => act("hands", { value: on }),
@@ -133,17 +183,18 @@ for (const id of [...Object.values(TOGGLES), "l-wave"]) {
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input[type=number], input[type=text], select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k === "escape") { closeMenu(); setDrawer(false); return; }
+  if (k === "escape") { closeMenu(); setDrawer(false); setGuide(false); return; }
+  if (k === "?") { setGuide($("guide").hidden); return; }
   if (k === "s") act("scan");
   else if (k === "n") callNurse("key");
   else if (k === "o") setDrawer($("drawer").hidden);
-  else if (k === "t") act("turn");
+  else if (k === "t" && !WOUND) act("turn");
   else if (k === "p") togglePresent();
   else if (k === "c") nextCamera();
   else if (k === " ") { e.preventDefault(); $("btn-pause").click(); }
   else if (TOGGLES[k]) {
-    const el = $(TOGGLES[k]);
-    if (el.closest("[hidden]")) return;
+    const el = $(TOGGLES[k]), hid = el.closest("[hidden]");
+    if ((hid && hid !== $("drawer")) || (WOUND && el.closest(".bedside-only"))) return;   // not available here
     el.checked = !el.checked; el.onchange();
   }
 });
@@ -280,6 +331,7 @@ function tick(now) {
   if (zoomed) setText($("vp-zoom"), `Following · ${X.z.toFixed(1)}×`);
   draw(X);
   drawMat(dt);
+  drawWave(now);
   stepHand(now, dt);
   requestAnimationFrame(tick);
 }
@@ -351,7 +403,24 @@ function draw(X) {
     g.stroke();
     view.points = pts.length;
   } else view.points = 0;
-  if ($("l-zones").checked && S.zones) {
+  const hp = S.hand_pts;
+  if ($("l-handpts").checked && hp && hp.length && $("l-hands").checked) {
+    const pick = S.pointer && S.pointer.hand;
+    hp.forEach((h, i) => {
+      if (!h || h.length < 21) return;
+      const main = i === pick, pts = h.map(([x, y]) => P(x, y));
+      g.strokeStyle = main ? "rgba(22,163,74,.95)" : "rgba(255,255,255,.85)"; g.lineWidth = main ? 2.2 : 1.6;
+      g.beginPath();
+      for (const [a, b] of HAND) { g.moveTo(...pts[a]); g.lineTo(...pts[b]); }
+      g.stroke();
+      g.fillStyle = main ? "#16A34A" : "#fff";
+      g.beginPath();
+      for (const [x, y] of pts) { g.moveTo(x + 2.4, y); g.arc(x, y, 2.4, 0, 7); }
+      g.fill();
+      if (main) { const [x, y] = pts[8]; g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 6, 0, 7); g.stroke(); }
+    });
+  }
+  if (!WOUND && $("l-zones").checked && S.zones) {
     for (const zn of S.zones) {
       const [x, y] = P(zn.x, zn.y), c = RISK(zn.risk), R = 9;
       g.fillStyle = "rgba(17,17,17,.45)"; g.beginPath(); g.arc(x, y, R, 0, 7); g.fill();
@@ -480,7 +549,8 @@ function stepHand(now, dt) {
   }
   let x, y;
   if (p.mode === "touch") { x = p.x * innerWidth; y = p.y * innerHeight; }
-  else {                                     // screen not in view: the middle of the camera picture is a touchpad
+  else if (p.sx != null) { x = p.sx * innerWidth; y = p.sy * innerHeight; }   // a box in front of the body is the screen
+  else {                                     // older server: the middle of the camera picture is a touchpad
     const mx = $("l-mirror").checked ? 1 - p.x : p.x;
     x = clamp((mx - 0.2) / 0.6, 0, 1) * innerWidth;
     y = clamp((p.y - 0.15) / 0.55, 0, 1) * innerHeight;
@@ -662,13 +732,7 @@ function layoutMarkers() {
       cv.style.width = cv.style.height = css + "px";
     }
   }
-  fitToolbar();
   postLayout();
-}
-function fitToolbar() {
-  const tb = document.querySelector(".toolbar");
-  tb.classList.remove("tight");
-  if (tb.scrollWidth > tb.clientWidth + 1) tb.classList.add("tight");
 }
 let lastLayout = "";
 function postLayout(force) {
@@ -716,10 +780,24 @@ function adaptMarkers() {
 }
 
 /* ---------- panels ---------- */
+function woundPill() {
+  const sc = S.scan || {}, w = S.wound, c = S.classifier || {};
+  if (sc.state === "scanning") return ["warn", "Checking the wound..."];
+  if (w) return [w.open ? "bad" : "warn", `${w.open ? "Open wound" : "Wound"}: ${w.label}`];
+  if (sc.state === "none") return ["ok", "No wound found"];
+  if (sc.state === "error") return ["bad", "Check failed"];
+  if (likelyWound(c)) return ["warn", "Possible wound in view"];
+  return ["", "Point the camera at the wound"];
+}
+function likelyWound(c) {            // the live bedsore classifier says yes (same rule as is_negative_label)
+  if (!c || c.state !== "ready" || !c.label || c.conf < 0.6) return false;
+  const n = c.label.toLowerCase().replace(/[- ]/g, "_");
+  return !["not", "no_", "normal", "healthy", "negative", "intact"].some((k) => n.includes(k));
+}
 function renderPill() {
   const n = S.nurse || {}, w = S.warnings || [], p = S.posture || {};
   const fix = (S.checks || []).filter((x) => !x.ok).length;
-  const c = n.active ? ["bad", "Nurse called"]
+  const c = n.active ? ["bad", "Nurse called"] : WOUND ? woundPill()
     : w.length ? ["bad", `${w.length} alert${w.length > 1 ? "s" : ""}`]
     : p.turn_due ? ["warn", "Turn the patient now"]
     : !p.label || p.label === "unknown" ? ["", "No patient in view"]
@@ -774,8 +852,10 @@ function renderTop() {
   const live = cam.state === "live", paused = cam.state === "paused";
   chip($("chip-cam"), live ? "live" : cam.state === "error" ? "bad" : "warn",
     live ? cam.source : paused ? `${cam.source} paused` : cam.state === "error" ? "Camera error" : "Starting camera", cam.detail);
-  setText($("chip-fps"), cam.fps ? `${Math.round(cam.fps)} fps` + (cam.ai_fps ? ` · AI ${Math.round(cam.ai_fps)}` : "") : "-- fps");
-  $("chip-fps").title = `Video ${num(cam.fps || 0, 1)} frames a second, AI ${num(cam.ai_fps || 0, 1)} a second, ${view.points || 0} points on the person`;
+  for (const id of ["chip-fps", "chip-fps2"]) {
+    setText($(id), cam.fps ? `${Math.round(cam.fps)} fps` + (cam.ai_fps ? ` · AI ${Math.round(cam.ai_fps)}` : "") : "-- fps");
+    $(id).title = `Video ${num(cam.fps || 0, 1)} frames a second, AI ${num(cam.ai_fps || 0, 1)} a second, ${view.points || 0} points on the person`;
+  }
   setText($("btn-pause").firstChild, paused ? "Resume " : "Pause ");
 
   const sc = S.screen || {};
@@ -797,8 +877,8 @@ function renderTop() {
   if (handsShown) {
     const t = !hs.enabled ? ["", "Touch off"] : hs.state === "loading" ? ["busy", "Hand model loading"]
       : hs.state === "unavailable" ? ["bad", "Touch unavailable"] : sc.active ? ["live", "Touch screen on"] : ["", "Point to control"];
-    chip($("chip-touch"), t[0], t[1], hs.detail || (sc.active ? "Touch the screen and hold a pointing finger on a button, or pinch, to press it."
-      : "Point one finger at the camera; hold it on a button, or pinch, to press it."));
+    chip($("chip-touch"), t[0], hs.far ? `${t[1]} · far hand` : t[1], hs.detail || (sc.active ? "Touch the screen and hold a pointing finger on a button, or pinch, to press it."
+      : "Point one finger at the camera; hold it on a button, or pinch, to press it. Small arm movements in front of you cover the whole screen."));
   }
 
   const c = S.classifier || {};
@@ -810,15 +890,20 @@ function renderTop() {
     loading: ["busy", "Animal model loading"], unavailable: ["bad", "Animal model unavailable"], off: ["", "Animal model off"] }[an.state] || ["", "Animal model"];
   chip($("chip-animal"), anc[0], anc[1], an.detail || anc[1]);
   const mt = S.mat || {}, demo = mt.status === "simulated" && mt.fallback;
-  const mtc = { live: ["live", "Mat live"], simulated: demo ? ["warn", "Mat demo values"] : ["warn", "Mat simulated"], stale: ["warn", "Mat no data"],
+  const mtc = { live: ["live", mt.mode === "load" ? "Bed sensor live" : "Mat live"], simulated: demo ? ["warn", "Mat demo values"] : ["warn", "Mat simulated"], stale: ["warn", "Mat no data"],
     connecting: ["busy", "Mat connecting"], disconnected: ["bad", "Mat not connected"], off: ["", "Mat off"] }[mt.status] || ["", "Mat"];
   chip($("chip-mat"), mtc[0], mtc[1], mt.detail || mt.port || mtc[1]);
   const scan = S.scan || {};
   const scn = { scanning: ["busy", `Scanning ${num(scan.elapsed, 0)} s`], error: ["bad", "Scan failed"], found: ["live", `Found ${scan.detail}`],
     none: ["warn", "Nothing found"], idle: ["", "Gemma idle"] }[scan.state] || ["", "Gemma idle"];
   chip($("chip-scan"), scn[0], scn[1], scan.detail || scn[1]);
-  $("btn-scan").disabled = scan.state === "scanning" || c.state === "off";
-  vp.classList.toggle("scanning", scan.state === "scanning");
+  const scanning = scan.state === "scanning";
+  $("btn-scan").disabled = $("btn-scan-big").disabled = scanning || c.state === "off";
+  $("btn-scan-big").classList.toggle("busy", scanning);
+  setText($("btn-scan-big").querySelector("b"), scanning ? `Checking ${num(scan.elapsed, 0)} s` : S.wound ? "Check again" : "Check wound");
+  setText($("scan-sub"), scanning ? "Hold the camera still" : c.state === "off" ? "Wound models are off (started with --no-wound)"
+    : "Point the camera at the wound, hold still, press here");
+  vp.classList.toggle("scanning", scanning);
   if (S.frame) setText($("frame-meta"), `${S.frame.w}×${S.frame.h} · frame ${S.frame.n}`);
 }
 
@@ -829,14 +914,24 @@ function renderViewport() {
     || ((S.animals || {}).items || []).length;
   let html = "";
   if (cam.state === "error") html = `<b>Camera unavailable</b><span>${esc(cam.detail)}</span>`;
-  else if (cam.state === "starting") html = `<b>Starting camera</b><span>Loading the pose model. The first run downloads about 17 MB.</span>`;
-  else if (S.posture && !someone) html = `<b>No one in view</b><span>Step into the camera's view. For a patient, the shoulders and hips need to be visible.</span>`;
+  else if (cam.state === "starting") html = `<b>${START_TEXT}</b><span>Loading the AI models. The first run downloads them (about 20 MB).</span>`;
+  else if (S.posture && !someone && !WOUND) html = `<b>No one in view</b><span>Step into the camera's view. For a patient, the shoulders and hips need to be visible.</span>`;
   msg.hidden = !html;
   msg.style.background = cam.state === "live" || cam.state === "paused" ? "rgba(27,27,26,.55)" : "transparent";
   if (html) setHTML(msg, html);
   const p = S.posture;
-  $("vp-tag").hidden = !p || p.label === "unknown";
+  $("vp-tag").hidden = WOUND || !p || p.label === "unknown";
   if (p) setText($("vp-posture"), pname(p.label));
+  // camera-only edition: what the live classifier sees, before anyone presses Check wound
+  const hint = $("vp-hint"), c = S.classifier || {}, sc = S.scan || {};
+  let h = null;
+  if (WOUND && cam.state === "live") {
+    if (sc.state === "scanning") h = ["", `Checking the wound... ${num(sc.elapsed, 0)} s. Hold still.`];
+    else if (!S.wound && likelyWound(c)) h = ["warn", `Looks like a wound (${Math.round(c.conf * 100)}% sure). Press Check wound to outline it.`];
+    else if (!S.wound && c.state === "loading") h = ["", "Wound model loading..."];
+  }
+  hint.hidden = !h;
+  if (h) { hint.className = "vp-hint " + h[0]; setText(hint, h[1]); }
 }
 
 function renderMetrics() {
@@ -939,13 +1034,13 @@ function renderWound() {
   $("wound-panel").hidden = !w && !["scanning", "error", "none"].includes(sc.state);
   let top = "";
   if (sc.state === "scanning") {
-    top = `<div class="stack"><div class="row between"><b style="font-weight:500">Scanning with Gemma</b><span class="mono muted">${num(sc.elapsed, 1)} s</span></div>
+    top = `<div class="stack"><div class="row between"><b style="font-weight:500">Checking the wound</b><span class="mono muted">${num(sc.elapsed, 1)} s</span></div>
       <div class="loading-bar"><i></i></div><div class="faint">Usually 5-20 s on a Mac. Keep the camera still.</div></div>`;
   } else if (sc.state === "error") {
-    top = `<div class="error-box"><b style="font-weight:500">Scan failed.</b> ${esc(sc.detail)}</div>
+    top = `<div class="error-box"><b style="font-weight:500">Check failed.</b> ${esc(sc.detail)}</div>
       <div class="row" style="margin-top:8px"><button class="btn small" data-act="scan">Try again</button></div>`;
   } else if (sc.state === "none" && !w) {
-    top = `<div class="empty"><b>No wound found in the last scan</b>Move the camera closer and make sure the wound is in focus.</div>`;
+    top = `<div class="empty"><b>No wound found in the last check</b>Move the camera closer and make sure the wound is in focus and well lit.</div>`;
   }
   let body = "";
   if (w) {
@@ -975,15 +1070,18 @@ function renderWound() {
       <div class="divider"></div>
       <div class="muted" style="margin-bottom:6px">Healing trend</div>${trend}
       <div class="divider"></div>
-      <div class="row"><button class="btn small" data-act="scan">Rescan</button><button class="btn small ghost" data-act="clear_wound">Clear outline</button></div>`;
+      <div class="row"><button class="btn small" data-act="scan">Check again</button><button class="btn small ghost" data-act="clear_wound">Clear outline</button></div>`;
   } else if (!top) {
-    body = `<div class="empty"><b>No wound outlined</b>Aim the camera at the wound, hold still, then press Scan wound (S).</div>`;
+    body = WOUND ? `<div class="empty"><b>No wound checked yet</b>Point the camera at the wound, hold still, then press Check wound. It finds bedsores, cuts, burns, ulcers, scrapes and surgical wounds.</div>`
+      : `<div class="empty"><b>No wound outlined</b>Aim the camera at the wound, hold still, then press Check wound.</div>`;
   }
   const clsLine = c.state === "unavailable"
     ? `<div class="divider"></div><div class="faint" style="word-break:break-word">Bedsore classifier unavailable: ${esc(c.detail)}</div>`
     : c.state === "off" ? `<div class="divider"></div><div class="faint">Wound models are off. Restart without --no-wound to scan.</div>` : "";
-  setText($("wound-meta"), w ? `tracked · ${w.site || "unknown site"}` : "");
-  setHTML($("wound"), top + (top && body ? `<div class="divider"></div>` : "") + body + clsLine);
+  const meta = w ? `followed live · ${w.site || "site not known"}` : "";
+  const html = top + (top && body ? `<div class="divider"></div>` : "") + body + clsLine;
+  if (WOUND) { setText($("wound-first-meta"), meta); setHTML($("wound-first-b"), html); }
+  else { setText($("wound-meta"), meta); setHTML($("wound"), html); }
 }
 
 function renderZones() {
@@ -1030,11 +1128,15 @@ const matView = { grid: null, load: null, hist: [], histT: 0 };
 
 function renderMat() {
   for (const b of $("mat-mode").children) b.classList.toggle("on", b.dataset.m === matMode);
-  const m = S.mat || {}, demo = m.status === "simulated" && m.fallback;
-  setText($("mat-meta"), (m.lower_only === false ? "whole body" : "hips to heels") + (m.status === "live" ? " · live" : demo ? " · demo values" : m.status === "simulated" ? " · simulator" : ""));
+  const m = S.mat || {}, demo = m.status === "simulated" && m.fallback, ld = m.mode === "load" ? m.sensor : null;
+  $("mat-panel").classList.toggle("load", !!ld);
+  const where = ld ? "1 load sensor · spots estimated from the position" : m.lower_only === false ? "whole body" : "hips to heels";
+  setText($("mat-meta"), where + (m.status === "live" ? " · live" : demo ? " · demo values" : m.status === "simulated" ? " · simulator" : ""));
   $("btn-mat-zero").hidden = m.status !== "live";
   const cal = m.calibration || {};
-  $("btn-mat-zero").title = `Sets every sensor to 0 right now. Use it with nobody on the mat.${cal.gain > 1.05 ? ` Weak mat: values x${cal.gain}.` : ""}`;
+  $("btn-mat-zero").title = ld ? "Sets the bed sensor to 0 right now. Press it with nobody in the bed."
+    : `Sets every sensor to 0 right now. Use it with nobody on the mat.${cal.gain > 1.05 ? ` Weak mat: values x${cal.gain}.` : ""}`;
+  setText($("mat-raw"), ld ? `Bed sensor: raw ${ld.raw ?? "--"}${ld.unit ? " " + ld.unit : ""}, noise ${ld.noise}, ${m.format || ""}` : m.format ? `Mat: ${m.format}` : "");
   const empty = $("mat-empty");
   if (!m.grid) {
     const msg = {
@@ -1048,7 +1150,11 @@ function renderMat() {
     return;
   }
   empty.hidden = true;
-  setText($("mat-note"), demo ? `Demo values until the mat sends data. ${m.detail || ""}` : "");
+  setText($("mat-note"), demo ? `Demo values until the mat sends data. ${m.detail || ""}`
+    : ld && ld.wiring ? "The load sensor reads its limit: check the 4 wires from the sensor to the amplifier (E+, E−, A+, A−)."
+    : ld && !ld.learnt && ld.ready ? "Press on the mat once: the first press shows which way the sensor goes. Start with nobody in the bed, or press Zero when it is empty."
+    : "");
+  if (ld) renderLoad(m, ld);
   const limit = m.load_limit || (S.posture && S.posture.interval) || 120;
   const regions = new Map((m.regions || []).map((r) => [r.name, r]));
   const names = ZONE_ORDER.filter((n) => regions.has(n)).concat([...regions.keys()].filter((n) => !ZONE_ORDER.includes(n)));
@@ -1060,7 +1166,7 @@ function renderMat() {
       <span class="n">${esc(NICE[n] || n.charAt(0).toUpperCase() + n.slice(1))}</span>
       <span class="l">${t}</span>
       <div class="bar ${tc}"><i style="width:${Math.min(100, r.risk * 100).toFixed(0)}%"></i></div>
-      <span class="t">${Math.round(r.load_min)} / ${Math.round(limit)} min</span></div>`;
+      <span class="t">${ld ? "est. · " : ""}${Math.round(r.load_min)} / ${Math.round(limit)} min</span></div>`;
   }).join(""));
   const hottest = [...regions.values()].reduce((a, r) => (!a || r.peak > a.peak ? r : a), null);
   const pk = m.peak ?? (hottest ? hottest.peak : 0);
@@ -1074,6 +1180,50 @@ function renderMat() {
     if (matView.hist.length > 120) matView.hist.shift();
     drawSpark();
   }
+}
+
+// one load sensor: how much is on the bed, in bed or not, how long since the patient moved
+const lwave = { pts: [], t: 0, moves: [], lastMove: null };
+function renderLoad(m, ld) {
+  const v = ld.unit ? `${Number(ld.value).toFixed(Math.abs(ld.value) >= 100 ? 0 : 1)} ${ld.unit}` : `${Math.round(ld.level * 100)}%`;
+  setText($("ls-value"), ld.ready ? v : "--");
+  $("ls-meter").style.setProperty("--v", (ld.level || 0).toFixed(3));
+  const bed = $("ls-bed");
+  setHTML(bed, ld.in_bed ? `<span class="dotl on">In bed${ld.since ? ` since ${clock(ld.since)}` : ""}</span>`
+    : `<span class="dotl">Bed empty${ld.left_at ? ` since ${clock(ld.left_at)}` : ""}</span>`);
+  const limit = m.load_limit || 120, still = ld.still_min || 0;
+  const el = $("ls-still");
+  setText(el, ld.in_bed ? mins(still) : "--");
+  el.className = "v " + (ld.in_bed && still >= limit ? "bad" : ld.in_bed && still >= 0.75 * limit ? "warn" : "");
+  setText($("ls-move"), ld.in_bed ? (ld.last_move ? `Last moved ${clock(ld.last_move)} · ${ld.moves} move${ld.moves === 1 ? "" : "s"}` : "")
+    : "Shows once someone is in the bed");
+  if (ld.last_move && ld.last_move !== lwave.lastMove) { if (lwave.lastMove) lwave.moves.push(performance.now()); lwave.lastMove = ld.last_move; }
+}
+function drawWave(now) {
+  const m = S && S.mat, ld = m && m.mode === "load" ? m.sensor : null;
+  if (!ld) return;
+  if (now - lwave.t >= 50) {                      // 20 points a second, one minute
+    lwave.t = now; lwave.pts.push([now, ld.level || 0]);
+    while (lwave.pts.length && now - lwave.pts[0][0] > 60000) lwave.pts.shift();
+    while (lwave.moves.length && now - lwave.moves[0] > 60000) lwave.moves.shift();
+  }
+  const cv = $("ls-wave"), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext("2d"), X = (t) => W - ((now - t) / 60000) * W, Y = (v) => H - 3 - v * (H - 8);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  g.strokeStyle = "#ECEBE6"; g.lineWidth = 1; g.setLineDash([3, 3]);
+  g.beginPath(); g.moveTo(0, Y(0.3)); g.lineTo(W, Y(0.3)); g.stroke(); g.setLineDash([]);
+  g.fillStyle = "#B45309";
+  for (const t of lwave.moves) { g.beginPath(); g.moveTo(X(t) - 4, 0); g.lineTo(X(t) + 4, 0); g.lineTo(X(t), 6); g.fill(); }
+  const p = lwave.pts;
+  if (p.length < 2) return;
+  g.beginPath(); g.moveTo(X(p[0][0]), H);
+  for (const [t, v] of p) g.lineTo(X(t), Y(v));
+  g.lineTo(X(p[p.length - 1][0]), H); g.closePath();
+  g.fillStyle = "rgba(37,99,235,.12)"; g.fill();
+  g.beginPath(); p.forEach(([t, v], i) => (i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))));
+  g.strokeStyle = "#2563EB"; g.lineWidth = 1.8; g.lineJoin = "round"; g.stroke();
 }
 
 function drawSpark() {
@@ -1179,6 +1329,13 @@ function drawMat(dt) {
   g.restore();
   g.font = "600 10px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.45)"; g.textAlign = "right";
   g.fillText("FEET →", ox + bw - 6, oy + bh - 6); g.textAlign = "left";
+  if (m.estimated) {                             // one load sensor: say plainly that the spots are worked out
+    const txt = `Estimated · ${pname(m.estimated_from || "supine").toLowerCase()}`;
+    g.font = "600 10.5px Geist, sans-serif";
+    const tw = g.measureText(txt).width + 12, tx = ox + bw - tw - 6, ty = oy + 6;
+    g.fillStyle = "rgba(255,255,255,.85)"; g.beginPath(); g.roundRect ? g.roundRect(tx, ty, tw, 18, 9) : g.rect(tx, ty, tw, 18); g.fill();
+    g.fillStyle = "rgba(17,17,17,.6)"; g.fillText(txt, tx + 6, ty + 12.5);
+  }
 }
 
 function renderEvents() {

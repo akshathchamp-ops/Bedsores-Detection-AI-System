@@ -14,6 +14,12 @@ a weak mat is scaled up to use the full range (at most 4x), and the values are s
 does not flicker while real changes still show within a fraction of a second.
 "Zero now" sets every cell's zero to what it reads now (use it with nobody on the mat).
 
+One load sensor (a strain gauge or load cell, usually through an HX711, printing one reading per
+line: "512", "Reading: 12.3 kg", "one reading: -0.0 | average: 0.0") works too (LoadSensor): it
+measures the weight on the bed, whether someone is in it, and when they last moved. Where that weight
+presses is then estimated from the position the camera sees (estimate_grid), so the whole map shows
+it; the page says that these spots are estimated.
+
 Every cell keeps "minutes under pressure": it rises while the cell is above the pressure threshold
 and falls (twice as fast) while it is off-loaded. Risk = minutes / turn interval, so 1.0 means the
 skin over that cell has been loaded for a full turn interval without relief.
@@ -21,11 +27,15 @@ skin over that cell has been loaded for a full turn interval without relief.
 
 from __future__ import annotations
 
+import functools
 import glob
+import json
 import math
 import re
 import threading
 import time
+from collections import deque
+from pathlib import Path
 
 import numpy as np
 
@@ -86,12 +96,46 @@ def _isqrt(n: int) -> int:
     return int(math.isqrt(n))
 
 
+NUM_TEXT = re.compile(r"(?<![A-Za-z0-9.])-?\d+(?:\.\d+)?")
+UNIT_RE = re.compile(r"\s*(kilograms?|kgs?|grams?|g|lbs?|pounds?|oz|newtons?|n)\b", re.I)
+UNIT_NAMES = {"kilogram": "kg", "kg": "kg", "gram": "g", "g": "g", "lb": "lb", "pound": "lb", "oz": "oz",
+              "newton": "N", "n": "N"}
+
+
+def _unit(word: str) -> str:
+    w = word.lower()
+    if len(w) > 2 and w.endswith("s"):
+        w = w[:-1]
+    return UNIT_NAMES.get(w, "")
+
+
+def reading_from(text: str) -> tuple[float, str] | None:
+    """The value on a one-reading line, and its unit: "512", "Reading: 12.3 kg", "Load_cell output val: 1234.56",
+    "one reading:\t-0.0\t| average:\t0.00000" (the HX711 library examples). A number that names something
+    ("Sensor 1:", "#3") is skipped; a number with a unit after it wins, otherwise the first one."""
+    first = None
+    for m in NUM_TEXT.finditer(text):
+        after = text[m.end():]
+        if after.startswith(":") or text[max(0, m.start() - 1):m.start()] == "#":
+            continue
+        u = UNIT_RE.match(after)
+        if u and _unit(u.group(1)):
+            return float(m.group()), _unit(u.group(1))
+        if first is None:
+            first = (float(m.group()), "")
+    return first
+
+
 class AutoParser:
     """Works out what an unknown mat sketch sends, from its serial output.
 
     binary: 0xAA 0x55 frames (the derma_v2 protocol) of a common size
     text:   a whole frame per line, or one row per line with a blank / text line between frames;
             numbers separated by commas, spaces, tabs or semicolons
+    load:   one reading per line (a strain gauge / load cell), labelled or not. After three such lines
+            in a row (one alone could be a "Frame 12" header) kind is "load" and feed() returns each
+            reading as a 1x1 array of the raw value (not scaled: it can be negative or in the millions);
+            unit is "kg", "g", "lb", "oz" or "N" when the sketch prints one.
     """
 
     def __init__(self, w: int = 18, h: int = 18):
@@ -104,6 +148,10 @@ class AutoParser:
         self.vmax = 0.0
         self.sample = ""
         self.layout = ""
+        self.kind: str | None = None          # "load" once the lines turn out to be one reading each
+        self.unit = ""
+        self.pending: list[tuple[float, str]] = []
+        self.grid_seen = False                # a line with several numbers: a grid mat, not a load sensor
 
     def describe(self) -> str:
         if self.mode == "binary" and self.size:
@@ -182,6 +230,16 @@ class AutoParser:
             nums = [float(v) for v in NUM.findall(line)]
             n = len(nums)
             letters = any(c.isalpha() for c in text)
+            # one reading per line: a load sensor ("512", "Reading: 12.3 kg", "one reading: -0.0 | average: 0.0")
+            if (n == 1 or (letters and n == 2)) and not self.rows and (self.kind == "load" or not self.grid_seen):
+                r = reading_from(text)
+                if r is not None:
+                    out += self._reading(r, letters)
+                    continue
+            if n >= 3 or (n == 2 and not letters):      # several numbers on a line: a grid mat
+                self.grid_seen, self.pending = True, []
+                if self.kind == "load":
+                    self.kind = None
             if n == 0 or (letters and n <= 2):          # blank line, "Frame 12", "-----": between frames
                 if self.rows:
                     self.seen_sep = True
@@ -208,6 +266,23 @@ class AutoParser:
                 out += self._flush()
         return out
 
+    def _reading(self, r: tuple[float, str], labelled: bool) -> list[np.ndarray]:
+        if not labelled:
+            self.mode = "text"
+        self.pending.append(r)
+        if self.kind != "load":
+            if len(self.pending) < 3:                  # a single "Frame 12" line looks the same: wait
+                return []
+            self.kind, self.mode = "load", "text"
+        out = []
+        for v, u in self.pending:
+            if u:
+                self.unit = u
+            out.append(np.array([[v]], np.float64))     # raw: HX711 counts need more than float32
+        self.pending = []
+        self.layout = "one load sensor" + (f", {self.unit}" if self.unit else "")
+        return out
+
 
 def simulated_frame(t: float, w: int = 18, h: int = 18) -> np.ndarray:
     """A patient on the back who tilts to one side every few minutes."""
@@ -229,6 +304,21 @@ def simulated_frame(t: float, w: int = 18, h: int = 18) -> np.ndarray:
          + blob(0.78, 0.45, 0.05, 0.08, 0.9 * (1 - turn)))           # hip when tilted
     g += np.random.default_rng(int(t * 10)).normal(0, 0.01, g.shape)
     return g.clip(0, 1).astype(np.float32)
+
+
+def simulated_load(t: float) -> float:
+    """Raw counts like an HX711 load cell amplifier sends: the bed is empty for the first second, then a
+    patient lies down, shifts for a few seconds every 75 s and is out of bed for 25 s every 5 minutes."""
+    cycle = (t + 222.0) % 300.0
+
+    def ramp(x: float) -> float:
+        return min(1.0, max(0.0, x / 2.0))
+    out = ramp(cycle - 200.0) * ramp(225.0 - cycle)             # 1 while out of bed
+    kg = 68.0 * (1.0 - out)
+    if out < 0.5 and cycle % 75.0 < 4.0:                         # shifting position
+        kg += 5.0 * math.sin(t * 6.0) + 3.0 * math.sin(t * 2.1)
+    kg += float(np.random.default_rng(int(t * 1000) % 2 ** 32).normal(0, 0.04))
+    return 84210.0 + kg * 21500.0
 
 
 class MatCalibrator:
@@ -309,21 +399,284 @@ class MatCalibrator:
         return {"zeroed_at": self.zeroed_at, "gain": round(self.gain, 2), "noise": round(self.noise or 0.0, 4)}
 
 
+UNIT_SPAN = {"kg": 10.0, "g": 10000.0, "lb": 22.0, "oz": 350.0, "N": 100.0}   # the least that counts as "full"
+SATURATED = (8388607.0, -8388608.0, 8388608.0, -8388607.0)                   # an HX711 that is not wired up
+NEAR_ZERO = {"kg": 2.0, "g": 2000.0, "lb": 4.0, "oz": 70.0, "N": 20.0}      # a sketch's own zero, give or take
+
+
+class LoadSensor:
+    """One load sensor (a strain gauge or load cell, usually through an HX711) instead of a sensor grid.
+
+    Zero: the first readings, remembered between runs (memory: a small JSON file), and set again with
+    "Zero now" (nobody in the bed). A sketch that prints kg, g or lb has zeroed itself and makes weight a
+    bigger number; for raw numbers the first clear change after the zero shows which way weight moves
+    them. A reading below the zero for a while moves the zero there (it was set with weight on, or it
+    drifted), and with nothing on it the zero follows slow drift.
+    One-off wrong readings are dropped (median of 3), the sensor's own noise is measured and ignored,
+    and the range follows the heaviest load seen lately, so level 1.0 = that load.
+    It tells whether someone is in the bed, and when they last moved (a quick change in the load)."""
+
+    def __init__(self, memory: str | Path | None = None, tau_s: float = 0.3, span_halflife_s: float = 1800.0):
+        self.memory = Path(memory) if memory else None
+        self.tau_s, self.halflife = tau_s, span_halflife_s
+        self.unit = ""
+        self.reset()
+
+    def reset(self):
+        self.recent: deque = deque(maxlen=3)        # for the median of 3
+        self.diffs: deque = deque(maxlen=400)       # |change| between readings: the noise
+        self.hist: deque = deque()                  # (time, load) over the last second: movement
+        self.first: list[float] = []
+        self.zero: float | None = None
+        self.sign = 0                               # +1: weight makes the number bigger, -1: smaller, 0: not known
+        self.noise = 0.0
+        self.res = 0.0                              # smallest step between two readings
+        self.span = 0.0
+        self.value = 0.0                            # the load, zero removed, in the sensor's own units
+        self.level = 0.0                            # 0..1 of span
+        self.in_bed = False
+        self.in_since: float | None = None
+        self.left_at: float | None = None
+        self.last_move: float | None = None
+        self.moves = 0
+        self.last_t: float | None = None
+        self.low_since: float | None = None
+        self.raw: float | None = None
+        self.n = 0
+        self.bad = 0
+        self.zero_next = False
+        self.zeroed_at = 0.0
+        self.remembered = False
+        self.saved = (0.0, 0.0)                     # (span, time) of the last save
+        self.seq = 0
+
+    def zero_now(self):
+        """The next reading becomes the zero: press it with nobody in the bed."""
+        self.zero_next = True
+
+    def still_min(self, now: float | None = None) -> float:
+        """Minutes since the last movement, while someone is in the bed."""
+        if not self.in_bed or self.last_move is None:
+            return 0.0
+        return max(0.0, (time.time() if now is None else now) - self.last_move) / 60.0
+
+    def update(self, raw: float, now: float | None = None, unit: str = "") -> bool:
+        now = time.time() if now is None else now
+        raw = float(raw)
+        if not math.isfinite(raw) or raw in SATURATED:
+            self.bad += 1
+            return False
+        self.bad = 0
+        if unit and unit != self.unit:
+            if self.n:
+                self.reset()
+            self.unit = unit
+        self.n += 1
+        if self.raw is not None:                    # the noise, from the readings as they come
+            d = abs(raw - self.raw)
+            self.diffs.append(d)
+            if d > 0:
+                self.res = min(self.res, d) if self.res else d
+        self.raw = raw
+        self.recent.append(raw)
+        r = float(np.median(self.recent))           # one wrong reading among three is dropped
+        dt = 0.0 if self.last_t is None else min(2.0, max(0.0, now - self.last_t))
+        self.last_t = now
+        if len(self.diffs) >= 5:                    # robust: up to 70 % of the changes can be movement
+            self.noise = max(float(np.percentile(np.asarray(self.diffs), 30)) / 0.545, 0.5 * self.res)
+        if self.zero is None:
+            self.first.append(r)
+            if len(self.first) < 5:
+                self.seq += 1
+                return True
+            self._start(float(np.median(self.first)), now)
+        if self.zero_next:
+            self.zero, self.zero_next, self.zeroed_at, self.low_since = r, False, now, None
+            self.value = self.span = 0.0
+            if not self.unit:
+                self.sign = 0
+            self._save(now)
+        gate = 4.0 * self.noise
+        d = r - self.zero
+        if not self.sign and len(self.diffs) >= 10 and self.res and abs(d) > 25.0 * self.noise:
+            self.sign = 1 if d > 0 else -1          # the first clear change is weight going on
+            self._save(now)
+        load = self.sign * d
+        if self.sign and load < -gate:              # below the zero for a while: the zero moves there
+            self.low_since = self.low_since or now
+            if now - self.low_since > 1.5:
+                self.zero, self.low_since, load = r, None, 0.0
+                self._save(now)
+        else:
+            self.low_since = None
+            if abs(load) < gate:                    # nothing on it: the zero follows slow drift
+                self.zero += (r - self.zero) * min(1.0, dt / 30.0)
+        shown = load if load > gate else 0.0
+        a = 1.0 - math.exp(-dt / self.tau_s) if dt else 1.0
+        if abs(shown - self.value) > 8.0 * self.noise:
+            a = max(a, 0.5)                         # a real change shows at once
+        self.value += (shown - self.value) * a
+        decay = 0.5 ** (dt / self.halflife) if dt else 1.0
+        self.span = max(self.value, self.span * decay, 20.0 * self.noise, UNIT_SPAN.get(self.unit, 0.0), 1e-9)
+        self.level = float(min(1.0, max(0.0, self.value / self.span)))
+        if self.span > 1.2 * self.saved[0] and now - self.saved[1] > 10:
+            self._save(now)
+        if not self.in_bed and self.level >= 0.3 and self.value > 8.0 * self.noise:
+            self.in_bed, self.in_since, self.last_move = True, now, now
+        elif self.in_bed and (self.level < 0.15 or self.value <= 4.0 * self.noise):
+            self.in_bed, self.left_at, self.in_since = False, now, None
+        self.hist.append((now, load))
+        while self.hist and now - self.hist[0][0] > 1.0:
+            self.hist.popleft()
+        if self.in_bed and len(self.hist) >= 3:
+            vals = [v for _, v in self.hist]
+            if max(vals) - min(vals) > max(10.0 * self.noise, 0.03 * self.span):
+                if self.last_move is None or now - self.last_move > 2.0:
+                    self.moves += 1
+                self.last_move = now
+        self.seq += 1
+        return True
+
+    def _start(self, z: float, now: float):
+        self.zero, self.zeroed_at = z, now
+        if self.unit:
+            self.sign = 1
+            if abs(z) > NEAR_ZERO.get(self.unit, 0.0):
+                self.zero = 0.0                     # the sketch zeroed itself: this is weight, not an offset
+        self._recall(z)
+
+    def _recall(self, z: float):
+        if self.memory is None:
+            return
+        try:
+            m = json.loads(self.memory.read_text())
+            zero, sign, span = float(m["zero"]), int(m["sign"]), float(m["span"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if m.get("unit", "") != self.unit or not sign or span <= 0:
+            return
+        if -0.5 * span <= sign * (z - zero) <= 1.6 * span:     # the first readings fit what was learnt
+            self.zero, self.sign, self.span, self.remembered = zero, sign, span, True
+
+    def _save(self, now: float):
+        self.saved = (self.span, now)
+        if self.memory is None or self.zero is None or not self.sign:
+            return
+        try:
+            self.memory.parent.mkdir(parents=True, exist_ok=True)
+            self.memory.write_text(json.dumps({"unit": self.unit, "zero": self.zero, "sign": self.sign,
+                                               "span": self.span}))
+        except OSError:
+            pass
+
+    def state(self, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        v = self.value
+        nd = 1 if abs(v) >= 100 else 2 if abs(v) >= 10 else 3
+        return {"value": round(v, nd), "unit": self.unit, "level": round(self.level, 3),
+                "in_bed": self.in_bed, "since": self.in_since, "left_at": self.left_at,
+                "still_min": round(self.still_min(now), 2), "last_move": self.last_move, "moves": self.moves,
+                "raw": self.raw, "noise": float(f"{self.noise:.4g}"), "learnt": bool(self.sign),
+                "ready": self.zero is not None, "zeroed_at": self.zeroed_at, "remembered": self.remembered,
+                "wiring": self.bad >= 10}
+
+
+def load_warnings(sensor: LoadSensor, limit_min: float, now: float | None = None) -> list[str]:
+    """The bed sensor's own alert: someone in the bed who has not moved for a turn interval."""
+    still = sensor.still_min(now)
+    if still >= limit_min:
+        return [f"Bed sensor: no movement for {still:.0f} min. Turn the patient."]
+    if still >= 0.75 * limit_min:
+        return [f"Bed sensor: no movement for {still:.0f} min, turn due soon."]
+    return []
+
+
+# Where a lying body puts its weight in each position, for the map of a mat that is one load sensor.
+# (x, y, spread x, spread y, strength); x: the patient's left 0 -> right 1, y: head 0 -> feet 1.
+# The first one to three are the whole body lightly; then the bony points, which carry the most.
+BODY_LOAD = {
+    "supine": [
+        (0.50, 0.30, 0.20, 0.20, 0.12), (0.42, 0.76, 0.07, 0.22, 0.10), (0.58, 0.76, 0.07, 0.22, 0.10),
+        (0.50, 0.05, 0.07, 0.04, 0.45),                                    # back of the head
+        (0.36, 0.20, 0.09, 0.06, 0.55), (0.64, 0.20, 0.09, 0.06, 0.55),    # shoulder blades
+        (0.50, 0.33, 0.14, 0.05, 0.20),                                    # mid back
+        (0.50, 0.47, 0.09, 0.06, 0.95),                                    # sacrum
+        (0.39, 0.51, 0.08, 0.06, 0.50), (0.61, 0.51, 0.08, 0.06, 0.50),    # buttocks
+        (0.41, 0.65, 0.07, 0.08, 0.30), (0.59, 0.65, 0.07, 0.08, 0.30),    # thighs
+        (0.42, 0.79, 0.06, 0.05, 0.32), (0.58, 0.79, 0.06, 0.05, 0.32),    # calves
+        (0.42, 0.93, 0.05, 0.04, 0.85), (0.58, 0.93, 0.05, 0.04, 0.85),    # heels
+    ],
+    "left lateral": [
+        (0.32, 0.32, 0.10, 0.20, 0.12), (0.33, 0.76, 0.07, 0.22, 0.10),    # lying on the left side
+        (0.42, 0.05, 0.06, 0.04, 0.45),                                    # left ear
+        (0.30, 0.19, 0.07, 0.06, 0.80),                                    # left shoulder
+        (0.31, 0.33, 0.06, 0.06, 0.30),                                    # ribs
+        (0.20, 0.48, 0.06, 0.06, 1.00),                                    # left hip bone
+        (0.27, 0.63, 0.06, 0.08, 0.40),                                    # left thigh
+        (0.32, 0.72, 0.05, 0.04, 0.70),                                    # left knee
+        (0.34, 0.81, 0.05, 0.05, 0.35),                                    # left calf
+        (0.36, 0.92, 0.05, 0.04, 0.80),                                    # left ankle
+    ],
+    "prone": [
+        (0.50, 0.30, 0.20, 0.20, 0.12), (0.42, 0.76, 0.07, 0.22, 0.10), (0.58, 0.76, 0.07, 0.22, 0.10),
+        (0.50, 0.05, 0.06, 0.04, 0.40),                                    # forehead
+        (0.40, 0.24, 0.10, 0.07, 0.55), (0.60, 0.24, 0.10, 0.07, 0.55),    # chest
+        (0.40, 0.47, 0.07, 0.05, 0.60), (0.60, 0.47, 0.07, 0.05, 0.60),    # hip bones
+        (0.41, 0.63, 0.07, 0.08, 0.35), (0.59, 0.63, 0.07, 0.08, 0.35),    # thighs
+        (0.41, 0.72, 0.05, 0.04, 0.85), (0.59, 0.72, 0.05, 0.04, 0.85),    # knees
+        (0.41, 0.82, 0.05, 0.06, 0.30), (0.59, 0.82, 0.05, 0.06, 0.30),    # shins
+        (0.42, 0.97, 0.05, 0.03, 0.60), (0.58, 0.97, 0.05, 0.03, 0.60),    # toes
+    ],
+    "sitting": [
+        (0.50, 0.40, 0.18, 0.16, 0.12), (0.42, 0.76, 0.07, 0.22, 0.10), (0.58, 0.76, 0.07, 0.22, 0.10),
+        (0.50, 0.25, 0.14, 0.07, 0.25),                                    # back against the raised bed
+        (0.50, 0.50, 0.10, 0.07, 1.00),                                    # tailbone
+        (0.40, 0.53, 0.07, 0.06, 0.85), (0.60, 0.53, 0.07, 0.06, 0.85),    # sitting bones
+        (0.41, 0.65, 0.07, 0.09, 0.35), (0.59, 0.65, 0.07, 0.09, 0.35),    # thighs
+        (0.42, 0.93, 0.05, 0.04, 0.70), (0.58, 0.93, 0.05, 0.04, 0.70),    # heels
+    ],
+}
+BODY_LOAD["right lateral"] = [(1.0 - x, y, sx, sy, a) for x, y, sx, sy, a in BODY_LOAD["left lateral"]]
+
+
+@functools.lru_cache(maxsize=32)
+def _body_map(posture: str, w: int, h: int) -> np.ndarray:
+    yy, xx = np.mgrid[0:h, 0:w]
+    u, v = (xx + 0.5) / w, (yy + 0.5) / h
+    g = np.zeros((h, w), np.float32)
+    for cx, cy, sx, sy, amp in BODY_LOAD[posture]:
+        g += amp * np.exp(-(((u - cx) / sx) ** 2 + ((v - cy) / sy) ** 2))
+    return np.clip(g, 0, 1).astype(np.float32)
+
+
+def estimate_grid(level: float, posture: str, w: int = 18, h: int = 18) -> np.ndarray:
+    """An estimate of the pressure map that a body of this load (0..1) makes lying in this position,
+    for a mat that is one load sensor. Unknown positions count as lying on the back."""
+    return _body_map(posture if posture in BODY_LOAD else "supine", w, h) * float(min(1.0, max(0.0, level)))
+
+
 class MatReader:
     """Reads frames in a background thread and keeps the newest one.
 
     status: off | connecting | live | stale | disconnected | simulated
+    mode:   grid (a sensor grid: latest() gives its frames) | load (one load sensor: load_now has it)
+    simulate: False, True (a grid mat) or "load" (one load sensor)
+    memory: where a load sensor's zero is remembered between runs
     """
 
     def __init__(self, port: str | None = "auto", baud: int = 115200, protocol: str = "binary",
-                 size: tuple[int, int] = (18, 18), simulate: bool = False, flip: bool = False,
-                 fallback: bool = False):
+                 size: tuple[int, int] = (18, 18), simulate: bool | str = False, flip: bool = False,
+                 fallback: bool = False, memory: str | Path | None = None):
         self.w, self.h = size
         self.port_arg = port
         self.port = None
         self.baud, self.protocol, self.flip = baud, protocol, flip
         self.simulate = simulate
         self.fallback = fallback          # show demo values while no real frames arrive
+        self.mode = "grid"
+        self.load = LoadSensor(memory)    # real readings of a one-sensor mat
+        self.sim_load = LoadSensor()      # demo readings
+        self.load_now = self.load         # the one on screen
         self.lock = threading.Lock()
         self.grid: np.ndarray | None = None
         self.ts = 0.0
@@ -357,12 +710,29 @@ class MatReader:
         live = status == "live"
         grid = (self.calib if live else self.sim_calib)(grid, time.time(), zero=live)
         with self.lock:
-            self.grid, self.ts = grid, time.time()
+            self.grid, self.ts, self.mode = grid, time.time(), "grid"
             self.h, self.w = grid.shape[:2]
             self.seq += 1
             if status == "live":
                 self.real_ts = self.ts
         self._status = status
+
+    def publish_load(self, value: float, unit: str = "", status: str = "live"):
+        """One reading of a one-sensor mat (raw, as the sketch printed it)."""
+        now = time.time()
+        sensor = self.load if status == "live" else self.sim_load
+        sensor.update(value, now, unit)
+        with self.lock:
+            self.load_now, self.mode, self.grid, self.ts = sensor, "load", None, now
+            self.seq += 1
+            if status == "live":
+                self.real_ts = now
+        self._status = status
+
+    def zero_now(self):
+        """Nobody on the mat: what it reads now becomes zero."""
+        self.calib.zero_now()
+        self.load.zero_now()
 
     @property
     def demo(self) -> bool:
@@ -378,6 +748,10 @@ class MatReader:
     def _loop(self):
         t0 = time.time()
         while self.running:
+            if self.simulate == "load":
+                self.publish_load(simulated_load(time.time() - t0), "", "simulated")
+                time.sleep(0.05)
+                continue
             if self.simulate:
                 self.publish(simulated_frame(time.time() - t0, self.w, self.h), "simulated")
                 time.sleep(0.1)
@@ -396,7 +770,10 @@ class MatReader:
         t0 = time.time()
         while self.running:
             if time.time() - self.real_ts > 3.0:
-                self.publish(simulated_frame(time.time() - t0, self.w, self.h), "simulated")
+                if self.load.n:                   # it was a load sensor: show a demo load sensor
+                    self.publish_load(simulated_load(time.time() - t0), "", "simulated")
+                else:
+                    self.publish(simulated_frame(time.time() - t0, self.w, self.h), "simulated")
             time.sleep(0.1)
 
     def _run_serial(self):
@@ -441,7 +818,12 @@ class MatReader:
                 if parser is not None:
                     for grid in parser.feed(data):
                         frames += 1
-                        self._live(grid, port, baud, parser.describe())
+                        if parser.kind == "load" and grid.size == 1:
+                            self.fmt = f"{parser.describe()} at {baud} baud"
+                            self.detail = f"{port} · {self.fmt}"
+                            self.publish_load(float(grid[0, 0]), parser.unit, "live")
+                        else:
+                            self._live(grid, port, baud, parser.describe())
                     continue
                 buf += data
                 while True:
@@ -549,11 +931,12 @@ class PressureModel:
                         "load_min": load, "risk": load / max(1e-6, limit_min)})
         return sorted(out, key=lambda r: (-r["risk"], -r["peak"]))
 
-    def warnings(self, limit_min: float) -> list[str]:
+    def warnings(self, limit_min: float, estimated: bool = False) -> list[str]:
+        src = "Mat (estimated)" if estimated else "Mat"
         w = []
         for r in self.summary(limit_min):
             if r["risk"] >= 1.0:
-                w.append(f"Mat: {r['name']} under pressure for {r['load_min']:.0f} min. {advice_for(r['name'])}")
+                w.append(f"{src}: {r['name']} under pressure for {r['load_min']:.0f} min. {advice_for(r['name'])}")
             elif r["risk"] >= 0.75:
-                w.append(f"Mat: {r['name']} under pressure for {r['load_min']:.0f} min, turn due soon.")
+                w.append(f"{src}: {r['name']} under pressure for {r['load_min']:.0f} min, turn due soon.")
         return w[:3]

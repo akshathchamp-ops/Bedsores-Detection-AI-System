@@ -5,6 +5,7 @@
     derma-ui --hd                 ask the camera for 1920x1080 (sharper follow-zoom)
     derma-ui --no-wound           posture and outlines only (no YOLO / Gemma)
     derma-ui --demo               simulated patient, no camera (scenarios: normal, empty, error)
+    derma-ui --edition wound      Open Wound Detection: camera only, no pressure mat
 
 Screen guard: when the camera can see the screen that shows this page, the page's corner
 markers are found and that area is blacked out in the video (no endless picture-in-picture),
@@ -55,8 +56,9 @@ class Runner(threading.Thread):
     def __init__(self, open_source, engine_factory, source_name: str, jpeg_quality: int = 80,
                  camera_id: str | None = None, guard: ScreenGuard | None = None,
                  pointer: HandPointer | None = None, find_cameras=None, loop_files: bool = True,
-                 voice: bool = False):
+                 voice: bool = False, edition: str = "bedside"):
         super().__init__(daemon=True)
+        self.edition = edition                  # bedside, or wound: Open Wound Detection (camera only)
         self.open_source = open_source          # open_source(camera_id) -> cv2.VideoCapture-like
         self.engine_factory = engine_factory
         self.source_name = source_name
@@ -109,15 +111,17 @@ class Runner(threading.Thread):
         g, p = self.guard, self.pointer
         state["screen"] = dict(g.state(now), available=True) if g is not None else \
             {"available": False, "enabled": False, "active": False, "quad": None}
-        state["hands"] = {"state": p.state, "detail": p.detail, "enabled": p.enabled} if p is not None else \
-            {"state": "off", "detail": "", "enabled": False}
+        state["hands"] = {"state": p.state, "detail": p.detail, "enabled": p.enabled, "far": p.far} if p is not None \
+            else {"state": "off", "detail": "", "enabled": False, "far": 0}
         state["pointer"] = p.latest() if p is not None and p.enabled else None
         state["people"] = people
         state["nurse"] = self.alarm.state()
         state["voice"] = self.voice.state_dict()
         state["palms"] = p.latest_palms() if p is not None and p.enabled else None
+        state["hand_pts"] = p.latest_hands() if p is not None and p.enabled else None
         state["cameras"] = {"items": self.cameras, "names": self.camera_names, "busy": self.cameras_busy,
                             "current": self.camera_id}
+        state["edition"] = self.edition
         return state
 
     def _error(self, detail: str):
@@ -270,6 +274,8 @@ class Runner(threading.Thread):
             eng.pose_filter = g.pose_filter
             eng.reflection = g.reflection_norm if g.active(now) else None
         st = eng.step(frame)
+        if self.pointer is not None and self.pointer.enabled:
+            self.pointer.set_pose(eng.last_landmarks, now)      # finds far-away hands, and the cursor box
 
         people, keep_polys = [], []
         for a in eng.animals.latest_people():
@@ -344,8 +350,8 @@ class Runner(threading.Thread):
                     self.alarm.stop()
                     eng.log.write("alert", f"Nurse alert stopped after {secs:.0f} s ({a.get('source') or 'button'})")
             elif kind == "mat_zero":
-                eng.mat.calib.zero_now()
-                eng.log.write("mat", "Mat zeroed: every sensor now reads 0 with this load")
+                eng.mat.zero_now()
+                eng.log.write("mat", "Mat zeroed: it now reads 0 with this load")
             elif kind == "hands" and self.pointer is not None:
                 self.pointer.enabled = bool(a.get("value", not self.pointer.enabled))
 
@@ -388,6 +394,8 @@ def make_handler(runner: Runner):
             f = (STATIC / rel).resolve()
             if STATIC not in f.parents or not f.is_file():
                 return self._send(404, b"Not found", "text/plain")
+            if rel == "index.html":
+                return self._send(200, page(runner.edition), "text/html; charset=utf-8")
             ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
             if f.suffix == ".woff2":
                 ctype = "font/woff2"
@@ -448,6 +456,15 @@ def make_handler(runner: Runner):
     return Handler
 
 
+def page(edition: str) -> bytes:
+    """index.html for this edition (the page reads it before its first frame arrives)."""
+    html = (STATIC / "index.html").read_text()
+    if edition == "wound":
+        html = html.replace('data-edition="bedside"', 'data-edition="wound"', 1)
+        html = html.replace("<title>Derma - Bedside</title>", "<title>Open Wound Detection</title>", 1)
+    return html.encode()
+
+
 def _json_default(o):
     if isinstance(o, np.generic):
         return o.item()
@@ -463,6 +480,8 @@ def parse_args(argv=None):
     p.add_argument("--fps", type=int, default=60, help="frames per second to ask the camera for")
     p.add_argument("--demo", nargs="?", const="normal", choices=["normal", "empty", "error"],
                    help="simulated patient instead of a camera")
+    p.add_argument("--edition", choices=["bedside", "wound"], default="bedside",
+                   help="bedside: camera and pressure mat; wound: Open Wound Detection, camera only")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
@@ -473,7 +492,8 @@ def parse_args(argv=None):
     p.add_argument("--no-hands", action="store_true", help="no hand pointer (touch the screen / point at it)")
     p.add_argument("--no-voice", action="store_true", help="do not listen to the microphone for \"help\" and \"stop\"")
     p.add_argument("--mat", default="auto",
-                   help="pressure mat serial port, 'auto' to find it, 'sim' for the simulator, 'off' to disable")
+                   help="pressure mat serial port, 'auto' to find it, 'sim' for the simulator, "
+                        "'sim-load' for a simulated one-sensor mat (strain gauge), 'off' to disable")
     p.add_argument("--mat-baud", type=int, default=115200)
     p.add_argument("--mat-protocol", choices=["auto", "binary", "ascii"], default="auto")
     p.add_argument("--mat-size", default="18x18", help="sensor columns x rows")
@@ -497,12 +517,14 @@ def _size(text: str) -> tuple[int, int]:
 
 
 def build_mat(args) -> MatReader:
-    if args.mat == "off":
+    if args.mat == "off" or getattr(args, "edition", "bedside") == "wound":     # the wound edition needs no mat
         m = MatReader(None, size=_size(args.mat_size))
     else:
-        m = MatReader(None if args.mat == "sim" else args.mat, args.mat_baud, args.mat_protocol,
-                      _size(args.mat_size), simulate=args.mat == "sim", flip=args.mat_flip,
-                      fallback=getattr(args, "mat_fallback", False))
+        sim = "load" if args.mat == "sim-load" else args.mat == "sim"
+        m = MatReader(None if sim else args.mat, args.mat_baud, args.mat_protocol,
+                      _size(args.mat_size), simulate=sim, flip=args.mat_flip,
+                      fallback=getattr(args, "mat_fallback", False),
+                      memory=None if sim else Path(args.log_dir) / "load_sensor.json")
     m.lower_only = not getattr(args, "mat_whole_body", False)
     return m
 
@@ -518,12 +540,13 @@ def build_runner(args) -> Runner:
             animals.state = "unavailable" if args.demo == "error" else "ready"
             if args.demo == "error":
                 animals.detail = "No module named 'ultralytics'. Install with: pip install -e \".[yolo]\""
-            mat = MatReader(None, simulate=args.demo == "normal", size=_size(args.mat_size))
+            sim = (args.demo == "normal") and args.edition != "wound" and ("load" if args.mat == "sim-load" else True)
+            mat = MatReader(None, simulate=sim, size=_size(args.mat_size))
             eng = Engine(DemoPose(feed), DemoWorker(feed), args.turn_minutes, args.px_per_cm or 21.5,
                          args.wound_site, log_dir, animals=animals, mat=mat)
             seed_session(eng, args.demo)
             return eng
-        return Runner(lambda _id: feed, factory, f"Demo feed ({args.demo})", camera_id="demo")
+        return Runner(lambda _id: feed, factory, f"Demo feed ({args.demo})", camera_id="demo", edition=args.edition)
 
     def factory():
         from functools import partial
@@ -534,7 +557,8 @@ def build_runner(args) -> Runner:
         eng = Engine(PoseSegmenter(args.pose_model, num_poses=max(1, args.poses)), WoundWorker(not args.no_wound),
                      args.turn_minutes, args.px_per_cm, args.wound_site, args.log_dir,
                      animals=AnimalWorker(yolo, detector), mat=build_mat(args))
-        eng.log.write("session", f"Session started. Camera {args.camera}, turn interval {args.turn_minutes:.0f} min")
+        eng.log.write("session", f"Open Wound Detection started. Camera {args.camera}" if args.edition == "wound" else
+                      f"Session started. Camera {args.camera}, turn interval {args.turn_minutes:.0f} min")
         return eng
 
     def open_source(cam_id):
@@ -552,7 +576,7 @@ def build_runner(args) -> Runner:
     pointer = None if args.no_hands else HandPointer(True, interval=0.04)
     name = f"Camera {args.camera}" if args.camera.isdigit() else Path(args.camera).name
     return Runner(open_source, factory, name, camera_id=args.camera, guard=guard, pointer=pointer,
-                  find_cameras=list_cameras, voice=not args.no_voice)
+                  find_cameras=list_cameras, voice=not args.no_voice, edition=args.edition)
 
 
 def main(argv=None):
@@ -562,7 +586,8 @@ def main(argv=None):
     server = ThreadingHTTPServer((args.host, args.port), make_handler(runner))
     server.daemon_threads = True
     url = f"http://{args.host}:{args.port}/"
-    print(f"Derma is running at {url}  (Ctrl+C to stop)")
+    name = "Open Wound Detection" if args.edition == "wound" else "Derma"
+    print(f"Starting {name}: {url}  (Ctrl+C to stop)")
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

@@ -13,6 +13,14 @@ A bedside assistant for **bedsores (pressure injuries) and open wounds**, built 
 
 > **Made for a medical device.** Research prototype, not clinically validated (clinical trials expected end of 2026). Not for diagnosis or treatment decisions.
 
+## Open Wound Detection (camera only)
+
+No pressure mat, no TV setup: just a camera. Show a wound, press **Check wound**, and it outlines the wound, names the kind and shows how sure it is. Everything about it is in [open-wound-detection/](open-wound-detection/README.md). To start it on a Mac, paste this into Terminal:
+
+```bash
+cd ~/Downloads && curl -L -o derma.zip https://github.com/akshathchamp-ops/Bedsores-Detection-AI-System/archive/refs/heads/main.zip && unzip -q -o derma.zip && cd Bedsores-Detection-AI-System-main && bash open-wound-detection/start.command
+```
+
 ## Start
 
 On a Mac, double-click **start.command** in the project folder. That's it.
@@ -25,7 +33,9 @@ TV: double-click `start-tv.command`. Derma opens in the browser on the main scre
 - **Camera:** pick the camera from the menu at the top left of the video, or press `C` to go to the next one.
 - **Outline:** the person is always outlined: the pose model first, a YOLO person outline when the pose model loses them.
 - **Screen guard (off by default, `G`):** if the camera can see the TV, the picture repeats inside itself forever. Turning it on shows four corner markers that let Derma find the TV in the camera view and black out just that area; people standing in front of it stay visible, and the copy of you on the TV is ignored.
-- **Touch:** point at the camera (or, with the screen guard on, touch the TV). Hold a pointing finger on a button for a moment, or pinch, to press it. An open hand moves the cursor but never presses (`H` to turn off).
+- **Touch:** point at the camera (or, with the screen guard on, touch the TV). Hold a pointing finger on a button for a moment, or pinch, to press it. An open hand moves the cursor but never presses (`H` to turn off). The cursor follows your hand inside a box in front of your body, so small arm movements reach the whole screen from anywhere in the room. Hands far from the camera are found too: Derma looks again at a close-up around each wrist the body pose sees. The hand points are drawn on the video (`J`).
+- **Easy view:** the page starts simple: the picture, the big buttons, the position and the alerts. Detailed view (in Settings) adds the status chips and keyboard hints. `?` shows a short guide.
+- **Pressure mat with one sensor:** a mat that is one big strain gauge (a load cell, for example through an HX711) works too. Derma learns its zero and direction by itself and shows whether someone is in bed, how long they have been still, and each movement. One sensor can't tell where the weight is, so the pressure spots are then estimated from the position the camera sees, and are marked "est." on the screen. Try it with `--mat sim-load`.
 
 The first time takes a few minutes to set up. Then the browser opens with your camera, the body outline and the pressure points. To stop, close the Terminal window.
 
@@ -35,12 +45,12 @@ The first time takes a few minutes to set up. Then the browser opens with your c
 python3 -m venv venv && source venv/bin/activate
 pip install -e ".[yolo,dev]"      # or: make install
 ollama pull gemma4:e4b            # only for wound outlines and typing
-pytest -q                         # 89 tests, no camera needed
+pytest -q                         # 133 tests, no camera needed
 derma-ui                          # live camera in the browser, no projector needed
 derma                             # bedside app with projector (same as: python -m derma)
 ```
 
-`derma-ui` opens http://127.0.0.1:8765: the live feed with the body outline, skeleton, pressure points and wound outline drawn on top, plus position, alerts, checks, wound and pressure load panels. With the pressure mat plugged into USB it also shows a live pressure heatmap and warns when a body area has been under pressure too long (`--mat sim` to try it without the mat). It also finds animals (dogs, cats, horses, cows, sheep, birds and more), outlines them, names the species and lists the pressure points to check for that animal. `derma-ui --no-wound` runs without Ollama or the YOLO models. `--hd` asks the camera for 1920x1080 (sharper follow-zoom, slower), `--fps` sets the frame rate asked of the camera (default 60), `--mat-fallback` shows demo pressure values until the mat sends real ones, `--no-guard` and `--no-hands` switch off the screen guard and the touch cursor. The red Call nurse button (or `N`, saying "help", or waving an open hand at the camera) sounds a "Bedsore pain alert" at the computer's current volume until someone says "stop", waves both hands, or presses Stop. The pressure mat counts the lower body only (hips to heels; `--mat-whole-body` for all of it). Mat calibration is instant; Zero re-zeroes it with nobody on the mat. Display options and details are under Settings (`O`). `derma-ui --demo` shows a simulated patient without a camera (`--demo empty` and `--demo error` show those states).
+`derma-ui` opens http://127.0.0.1:8765: the live feed with the body outline, skeleton, pressure points and wound outline drawn on top, plus position, alerts, checks, wound and pressure load panels. With the pressure mat plugged into USB it also shows a live pressure heatmap and warns when a body area has been under pressure too long (`--mat sim` to try it without the mat). It also finds animals (dogs, cats, horses, cows, sheep, birds and more), outlines them, names the species and lists the pressure points to check for that animal. `derma-ui --no-wound` runs without Ollama or the YOLO models. `--hd` asks the camera for 1920x1080 (sharper follow-zoom, slower), `--fps` sets the frame rate asked of the camera (default 60), `--mat-fallback` shows demo pressure values until the mat sends real ones, `--no-guard` and `--no-hands` switch off the screen guard and the touch cursor. The red Call nurse button (or `N`, saying "help", or waving an open hand at the camera) sounds a "Bedsore pain alert" at the computer's current volume until someone says "stop", waves both hands, or presses Stop. The pressure mat counts the lower body only (hips to heels; `--mat-whole-body` for all of it). Mat calibration is instant; Zero re-zeroes it with nobody on the mat. Display options and details are under Settings (`O`). `derma-ui --demo` shows a simulated patient without a camera (`--demo empty` and `--demo error` show those states). `derma-ui --edition wound` is Open Wound Detection: the camera only, no pressure mat.
 
 Common options:
 
@@ -66,6 +76,9 @@ derma/                  the package
   wounds/               detect.py (YOLO, findings, tracking), llm.py (Gemma / Gemini),
                         prompts.py, assess.py (size, tissue, PUSH), history.py (healing trend)
   evaluation/           metrics.py, evaluate.py (the derma-eval command)
+  ui/                   derma-ui: the browser app (server.py, pointer.py hand control, static/ page)
+  sensors/              mat.py: pressure mat (sensor grid or one load sensor)
+open-wound-detection/   camera-only edition: its own guide and start.command
 examples/               single-image and earlier live demos
 tests/                  unit tests
 docs/                   hardware setup, clinical logic, evaluation, architecture
