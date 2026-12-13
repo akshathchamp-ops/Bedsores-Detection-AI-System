@@ -45,7 +45,13 @@ STACK_CLR = 1.0
 RAIL_H = 4.0
 
 # Front openings
-PROJ_D = 42.0                      # projection window
+# Projector (sits on the top shelf, lens facing the front). Fill in yours.
+PROJ_BODY_W, PROJ_BODY_D, PROJ_BODY_H = 90.0, 135.0, 60.0   # width x depth (front to back) x height
+LENS_DIA = 36.0                    # lens diameter
+LENS_X_OFF = 0.0                   # lens centre left(-)/right(+) of the projector's centre
+LENS_Z_OFF = 30.0                  # lens centre height above the projector's base
+PROJ_CLR = 8.0                     # air gap around the projector
+PROJ_D = LENS_DIA + 6.0            # projection window in the front
 CAM_D = 8.0                        # camera dot (the lens sits right behind it)
 
 # Arduino Uno
@@ -62,22 +68,23 @@ FOOT = 6.0                         # recessed base height (gives the "floating" 
 FOOT_INSET = 14.0
 # ========================================================================
 
-W = round(DISP_W + 2 * DISP_CLR + 2 * BORDER)      # 210
+W = round(max(DISP_W + 2 * DISP_CLR + 2 * BORDER, PROJ_BODY_W + 2 * (WALL + PROJ_CLR)))
 CX = W / 2
 COVER_T = DISP_T + LEDGE                           # front panel thickness
 MM_Y0 = 30.0
-D = MM_Y0 + MM_D + 2 * STACK_CLR + 6.0
+D = max(MM_Y0 + MM_D + 2 * STACK_CLR + 6.0, RIM_D + 2 + PROJ_BODY_D + PROJ_CLR + WALL)
 DOCK_Z0 = WALL + RAIL_H
 MM_Z0 = DOCK_Z0 + DOCK_H
 MM_Z1 = MM_Z0 + MM_H
 DISP_Z0 = BORDER                                   # screen sits BORDER above the bottom edge
 DISP_Z1 = DISP_Z0 + DISP_H + 2 * DISP_CLR
 DECK_Z = MM_Z1 + 9.0
-TOP_SHELF_Z = DECK_Z + 38.0
-LENS_Z = TOP_SHELF_Z + 3 + 22.0
-H = round(LENS_Z + PROJ_D / 2 + 18.0)
+TOP_SHELF_Z = max(DECK_Z + 38.0, DISP_Z1 + 12.0 - LENS_Z_OFF - 3 + PROJ_D / 2)   # Uno fits under it
+LENS_Z = TOP_SHELF_Z + 3 + LENS_Z_OFF
+LENS_X = CX + LENS_X_OFF
+H = round(max(LENS_Z + PROJ_D / 2 + 18.0, TOP_SHELF_Z + 3 + PROJ_BODY_H + PROJ_CLR + WALL))
 CAM_Z = LENS_Z
-CAM_X = CX + PROJ_D / 2 + 18.0
+CAM_X = LENS_X + PROJ_D / 2 + 18.0
 UNO_X, UNO_Y = W - WALL - 62.0, D - WALL - 6.0
 
 # magnet + pin positions on the rim face (x, z), shared by body and cover
@@ -165,7 +172,13 @@ def build_body() -> Manifold:
         x, y = uno_point(bx, by)
         parts.append(cyl_z(x, y, STAND_OD / 2, DECK_Z + 3, DECK_Z + 3 + STAND_H))
 
-    parts.append(box(WALL - 0.5, W - WALL + 0.5, RIM_D - 0.5, 120.0, TOP_SHELF_Z, TOP_SHELF_Z + 3))
+    shelf_y1 = min(D - WALL + 0.5, RIM_D + 2 + PROJ_BODY_D + 2)
+    parts.append(box(WALL - 0.5, W - WALL + 0.5, RIM_D - 0.5, shelf_y1, TOP_SHELF_Z, TOP_SHELF_Z + 3))
+    # low guides so the projector sits centred on the lens window
+    px0 = LENS_X - LENS_X_OFF - PROJ_BODY_W / 2
+    parts += [box(px0 - 4, px0 - 0.5, RIM_D + 10, shelf_y1 - 10, TOP_SHELF_Z + 3, TOP_SHELF_Z + 9),
+              box(px0 + PROJ_BODY_W + 0.5, px0 + PROJ_BODY_W + 4, RIM_D + 10, shelf_y1 - 10,
+                  TOP_SHELF_Z + 3, TOP_SHELF_Z + 9)]
 
     # recessed base: hollow plinth with round intake holes around its sides
     foot = rbox_z(FOOT_INSET, W - FOOT_INSET, FOOT_INSET, D - FOOT_INSET, -FOOT, 0.5, 12)
@@ -213,7 +226,7 @@ def build_cover() -> Manifold:
     cuts = [
         box(sx0, sx1, y0 - 1, y0 + DISP_T, DISP_Z0, DISP_Z1),                                # screen recess, flush
         box(sx0 + LEDGE, sx1 - LEDGE, y0 - 1, 1, DISP_Z0 + LEDGE, DISP_Z1 - LEDGE),            # cables through the ledge
-        cyl_y(CX, LENS_Z, PROJ_D / 2, y0 - 1, 1),
+        cyl_y(LENS_X, LENS_Z, PROJ_D / 2, y0 - 1, 1),
         cyl_y(CAM_X, CAM_Z, CAM_D / 2, y0 - 1, 1, 32),
         cyl_y(CAM_X, CAM_Z, 9.0, y0 + 2.0, 1, 32),                                            # camera lens pocket
     ]
@@ -221,7 +234,7 @@ def build_cover() -> Manifold:
     cover = plate - holes(cuts)
     # soft chamfer around the projection window
     cover -= Manifold.cylinder(2.0, PROJ_D / 2 + 2.0, PROJ_D / 2, SEG).rotate([-90, 0, 0]).translate(
-        [CX, y0 - 0.01, LENS_Z])
+        [LENS_X, y0 - 0.01, LENS_Z])
     # alignment pins on the back
     cover += union([cyl_y(x, z, PIN_D / 2, -0.5, PIN_L) for x, z in PINS])
     return cover
