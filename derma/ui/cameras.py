@@ -23,7 +23,8 @@ def camera_names() -> list[str]:
 
 def probe(index: int) -> tuple[int, int] | None:
     """Open camera `index` briefly. Returns its frame size, or None if there is no camera there."""
-    cap = cv2.VideoCapture(index)
+    # on a Mac, ask AVFoundation only (no FFmpeg fallback and its extra warning)
+    cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION) if platform.system() == "Darwin" else cv2.VideoCapture(index)
     try:
         if not cap.isOpened():
             return None
@@ -47,7 +48,7 @@ def list_cameras(current: str, max_index: int = 5) -> list[dict]:
         size = probe(i)
         if size is None:
             misses += 1
-            if misses >= 2 and i >= 2:
+            if i >= 1:          # cameras are numbered without gaps: stop at the first one missing
                 break
             continue
         misses = 0
