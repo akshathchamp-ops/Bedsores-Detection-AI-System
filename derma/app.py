@@ -45,7 +45,8 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--camera", default="0", help="camera index or a video file path")
     p.add_argument("--projector", default="1920x1080", help="projector resolution WxH")
-    p.add_argument("--projector-x", type=int, default=1920, help="x offset of the projector display")
+    p.add_argument("--projector-x", type=int, default=None,
+                   help="x offset of the projector / TV display (default: just right of the main screen)")
     p.add_argument("--no-projector", action="store_true", help="monitor window only")
     p.add_argument("--single", action="store_true",
                    help="the projector is the only display: no monitor window, camera only for hand touch")
@@ -79,6 +80,19 @@ def open_camera(src: str):
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     return cap
+
+
+def main_screen_width(default: int = 1920) -> int:
+    """Width of the main screen in points, so a window can be put on the extended display to its right."""
+    try:
+        import tkinter
+        root = tkinter.Tk()
+        root.withdraw()
+        w = root.winfo_screenwidth()
+        root.destroy()
+        return int(w) if w > 0 else default
+    except Exception:
+        return default
 
 
 def draw_mat_panel(canvas, engine, x, y, h):
@@ -160,8 +174,11 @@ def main():
     proj_size = tuple(int(v) for v in args.projector.lower().split("x"))
     use_projector = not args.no_projector and not args.headless
     single = (args.single or args.tv) and use_projector
-    if single:
-        args.projector_x = 0
+    if args.projector_x is None:
+        if args.single and not args.tv:
+            args.projector_x = 0                   # the projector is the Mac's only screen
+        else:
+            args.projector_x = main_screen_width()  # extended display, to the right of the main screen
     cap = open_camera(args.camera)
     from derma.sensors.mat import MatReader, simulated_frame
     msize = tuple(int(v) for v in args.mat_size.lower().split("x"))
@@ -188,7 +205,11 @@ def main():
         cv2.namedWindow(MONITOR, cv2.WINDOW_NORMAL)
     if use_projector:
         cv2.namedWindow(PROJECTOR, cv2.WINDOW_NORMAL)
-        cv2.moveWindow(PROJECTOR, args.projector_x, 0)
+        cv2.imshow(PROJECTOR, np.zeros((proj_size[1], proj_size[0], 3), np.uint8))
+        cv2.waitKey(1)
+        # land well inside the target display, then go fullscreen there
+        cv2.moveWindow(PROJECTOR, args.projector_x + (40 if args.projector_x else 0), 40 if args.projector_x else 0)
+        cv2.waitKey(200)
         cv2.setWindowProperty(PROJECTOR, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
     calib = None if (args.calibrate or args.tv) else Calibration.load(args.calibration)
