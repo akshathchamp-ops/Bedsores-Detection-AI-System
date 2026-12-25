@@ -168,3 +168,23 @@ def test_engine_shows_a_one_sensor_mat_as_estimated(tmp_path):
     assert d["mode"] == "load" and d["estimated"] and d["estimated_from"] == "supine"
     assert d["sensor"]["in_bed"] and d["sensor"]["learnt"]
     assert d["grid"] is not None and max(max(r) for r in d["grid"]) > 0.5
+
+
+def test_map_glides_to_the_new_position(tmp_path):
+    mat = MatReader(None)
+    eng = Engine(_NoPose(), log_dir=tmp_path, mat=mat)
+    frame = np.zeros((120, 160, 3), np.uint8)
+    for i in range(80):
+        mat.load.update(simulated_load(i * 0.05), 1000.0 + i * 0.05)
+
+    def hips(posture):
+        eng._load_posture = posture
+        mat.publish_load(simulated_load(4.0), "", "live")
+        eng.step(frame)
+        return _regions(eng.pressure.grid)["left hip"]
+    start = hips("supine")
+    first = hips("left lateral")
+    end = float(_regions(estimate_grid(1.0, "left lateral"))["left hip"])
+    assert start <= first < 0.5 * end                     # no jump
+    eng._load_shape_at -= 5.0                             # a few seconds later: all the way there
+    assert hips("left lateral") > 0.9 * end * mat.load.level

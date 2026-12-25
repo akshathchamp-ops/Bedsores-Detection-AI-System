@@ -176,6 +176,8 @@ class Engine:
         self._mat_status = self.mat.status
         self._load_posture: str | None = None   # one-sensor mat: the last position the camera saw
         self._in_bed: bool | None = None
+        self._load_shape: np.ndarray | None = None   # its map at full load, easing from one position to the next
+        self._load_shape_at = 0.0
         self.clock = clock
         self.smoother = PostureSmoother()
         self.monitor = RepositionMonitor(turn_minutes, clock=clock)
@@ -305,7 +307,13 @@ class Engine:
                 self._load_posture = posture
             sensor = self.mat.load_now
             if seq != self._mat_seq:
-                grid = estimate_grid(sensor.level, self._load_posture or "supine", self.pressure.w, self.pressure.h)
+                shape = estimate_grid(1.0, self._load_posture or "supine", self.pressure.w, self.pressure.h)
+                old = self._load_shape
+                if old is not None and old.shape == shape.shape and sensor.in_bed:   # glide over about a second
+                    k = 1.0 - float(np.exp(-max(0.0, now - self._load_shape_at) / 0.5))
+                    shape = old + (shape - old) * k
+                self._load_shape, self._load_shape_at = shape, now
+                grid = shape * float(sensor.level)
             if self._in_bed is not None and sensor.in_bed != self._in_bed:
                 self.log.write("mat", "Bed sensor: someone is in the bed" if sensor.in_bed
                                else "Bed sensor: the bed is empty", now)

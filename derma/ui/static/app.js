@@ -154,7 +154,18 @@ $("btn-present").onclick = () => togglePresent();
 $("btn-settings").onclick = () => setDrawer($("drawer").hidden);
 $("btn-close-settings").onclick = () => setDrawer(false);
 $("scrim").onclick = () => setDrawer(false);
-$("btn-mat-zero").onclick = () => act("mat_zero");
+let zeroAsk = 0;                                 // zeroing with someone on the mat spoils the readings: ask once
+$("btn-mat-zero").onclick = () => {
+  const m = (S && S.mat) || {}, b = $("btn-mat-zero");
+  const busy = m.mode === "load" ? m.sensor && m.sensor.in_bed : (m.peak || 0) >= 0.35;
+  clearTimeout(zeroAsk);
+  if (busy && !b.classList.contains("ask")) {
+    b.classList.add("ask"); setText(b, "Is the bed empty? Press again");
+    zeroAsk = setTimeout(() => { b.classList.remove("ask"); setText(b, "Zero"); }, 5000);
+    return;
+  }
+  b.classList.remove("ask"); setText(b, "Zero"); act("mat_zero");
+};
 $("btn-nurse").onclick = () => callNurse("button");
 $("btn-nurse-stop").onclick = () => stopNurse("button");
 function setDrawer(on) { $("drawer").hidden = !on; $("scrim").hidden = !on; }
@@ -1166,7 +1177,7 @@ function renderMat() {
       <span class="n">${esc(NICE[n] || n.charAt(0).toUpperCase() + n.slice(1))}</span>
       <span class="l">${t}</span>
       <div class="bar ${tc}"><i style="width:${Math.min(100, r.risk * 100).toFixed(0)}%"></i></div>
-      <span class="t">${ld ? "est. · " : ""}${Math.round(r.load_min)} / ${Math.round(limit)} min</span></div>`;
+      <span class="t">${ld ? "est. " : ""}${Math.round(r.load_min)}/${Math.round(limit)} min</span></div>`;
   }).join(""));
   const hottest = [...regions.values()].reduce((a, r) => (!a || r.peak > a.peak ? r : a), null);
   const pk = m.peak ?? (hottest ? hottest.peak : 0);
@@ -1193,10 +1204,12 @@ function renderLoad(m, ld) {
     : `<span class="dotl">Bed empty${ld.left_at ? ` since ${clock(ld.left_at)}` : ""}</span>`);
   const limit = m.load_limit || 120, still = ld.still_min || 0;
   const el = $("ls-still");
-  setText(el, ld.in_bed ? mins(still) : "--");
+  const out = !ld.in_bed && ld.left_at ? Math.max(0, Date.now() / 1000 - ld.left_at) / 60 : null;
+  setText($("ls-still-k"), out === null ? "Lying still for" : "Out of bed for");
+  setText(el, ld.in_bed ? mins(still) : out === null ? "--" : mins(out));
   el.className = "v " + (ld.in_bed && still >= limit ? "bad" : ld.in_bed && still >= 0.75 * limit ? "warn" : "");
   setText($("ls-move"), ld.in_bed ? (ld.last_move ? `Last moved ${clock(ld.last_move)} · ${ld.moves} move${ld.moves === 1 ? "" : "s"}` : "")
-    : "Shows once someone is in the bed");
+    : out === null ? "Shows once someone is in the bed" : "");
   if (ld.last_move && ld.last_move !== lwave.lastMove) { if (lwave.lastMove) lwave.moves.push(performance.now()); lwave.lastMove = ld.last_move; }
 }
 function drawWave(now) {
@@ -1330,7 +1343,7 @@ function drawMat(dt) {
   g.font = "600 10px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.45)"; g.textAlign = "right";
   g.fillText("FEET →", ox + bw - 6, oy + bh - 6); g.textAlign = "left";
   if (m.estimated) {                             // one load sensor: say plainly that the spots are worked out
-    const txt = `Estimated · ${pname(m.estimated_from || "supine").toLowerCase()}`;
+    const txt = m.sensor && !m.sensor.in_bed ? "Bed empty" : `Estimated · ${pname(m.estimated_from || "supine").toLowerCase()}`;
     g.font = "600 10.5px Geist, sans-serif";
     const tw = g.measureText(txt).width + 12, tx = ox + bw - tw - 6, ty = oy + 6;
     g.fillStyle = "rgba(255,255,255,.85)"; g.beginPath(); g.roundRect ? g.roundRect(tx, ty, tw, 18, 9) : g.rect(tx, ty, tw, 18); g.fill();

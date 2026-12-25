@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.9.1
+- Pressure mat: Zero asks "Is the bed empty? Press again" when someone is on the mat, so the readings can't be spoiled by accident.
+- One-sensor mat: the map glides to the new position when the patient turns instead of jumping, and with nobody in the bed it says "Bed empty" and how long the patient has been out.
+- Zone cards no longer cut off the zone's name on smaller screens.
+
 ## 2.9.0
 - Open Wound Detection: a camera-only edition with no pressure mat, in its own folder (`open-wound-detection/`, with a guide and `start.command`). Terminal says "Starting Open Wound Detection". The screen is one big **Check wound** button, the result first, and tips for a good picture. `derma-ui --edition wound`.
 - Easier to use: the page starts in Easy view (the picture, a few big buttons, the position and the alerts), with a short "How it works" guide on the first run (`?` brings it back). Detailed view in Settings shows the status chips and keyboard hints.
