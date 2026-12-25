@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.10.1
+- Pressure mat map: a real body silhouette lying on the mat, head to heels, instead of the simple outline.
+
 ## 2.10.0
 - The pressure pad calls the nurse: when a spot stays High for 5 seconds the alarm starts, and the screen says "Called by pressure pad" with the body area. Stopping works as before (say "stop", wave both hands or press Stop); it calls again only after the pressure has gone down and come back. The demo values shown while no pad is connected never call. Switch it off under Settings.
 

@@ -1261,6 +1261,15 @@ function drawSpark() {
 }
 
 // the bed seen from above, head on the left: drawn every animation frame, easing toward the newest values
+// the person lying on the mat: head at x 0, feet at x 1000, the middle of the body at y 0
+const BODY = new Path2D("M0 -7L4 -19L11 -31L22 -42L34 -46L61 -45L64 -49L66 -50L73 -51L84 -48L91 -45L96 -40L112 -36L122 -31L140 -32L149 -35L155 -43L169 -78L176 -94L180 -107L182 -112L190 -121L205 -130L212 -133L226 -135L239 -135L247 -134L257 -135L277 -141L307 -146L353 -147L378 -153L396 -156L416 -156L482 -152L510 -152L552 -155L567 -150L572 -147L599 -120L600 -117L596 -115L586 -117L571 -127L566 -128L554 -127L550 -126L550 -124L555 -121L564 -121L570 -119L574 -115L575 -110L571 -108L559 -109L554 -111L534 -110L521 -114L502 -124L496 -125L483 -125L436 -114L409 -106L394 -104L356 -102L337 -98L314 -92L295 -89L292 -86L335 -77L361 -76L381 -78L418 -89L444 -93L506 -94L555 -100L621 -100L656 -96L683 -91L709 -90L731 -91L764 -98L788 -99L840 -94L878 -89L910 -82L922 -82L942 -85L951 -88L958 -93L966 -97L978 -107L984 -117L987 -119L991 -119L995 -116L999 -108L999 -79L996 -72L983 -60L979 -51L974 -47L966 -47L947 -52L932 -52L909 -54L824 -43L794 -36L773 -36L763 -38L749 -38L738 -35L723 -29L707 -26L693 -24L661 -24L636 -22L608 -18L574 -10L552 -6L536 -6L534 -3L534 2L536 5L546 5L574 9L610 17L635 21L658 23L690 23L706 25L723 29L740 35L751 37L764 37L775 35L792 35L826 42L907 53L948 51L964 47L973 46L979 50L984 61L993 69L998 74L1000 83L999 90L999 103L998 109L996 114L991 118L987 118L983 115L979 107L972 101L951 87L943 84L920 82L908 82L887 86L841 94L792 98L775 98L763 97L744 92L729 90L688 90L658 95L624 99L598 100L553 99L504 94L455 93L439 91L419 88L388 79L367 76L336 76L294 85L292 86L295 88L312 90L352 101L361 102L391 103L409 105L437 114L482 124L492 125L503 123L523 112L536 109L550 110L565 108L572 108L574 109L575 113L571 117L565 120L556 120L551 122L550 125L553 127L567 127L574 125L586 117L593 115L597 115L600 117L599 119L573 146L566 150L553 154L546 154L517 152L476 152L399 156L383 154L352 146L305 145L277 140L259 135L252 134L225 135L213 132L203 129L190 121L185 115L181 109L176 92L167 74L156 44L153 38L150 35L141 32L123 30L110 36L95 39L88 46L75 50L65 50L61 44L48 46L31 45L24 42L19 38L11 30L5 22L0 6Z");
+function drawBody(g, ox, oy, bw, bh) {
+  const kx = bw * 0.965 / 1000, ky = Math.min(kx, bh * 0.92 / 312);
+  g.save(); g.translate(ox + bw * 0.017, oy + bh / 2); g.scale(kx, ky);
+  g.fillStyle = "rgba(17,17,17,.2)"; g.fill(BODY);
+  g.strokeStyle = "rgba(17,17,17,.5)"; g.lineWidth = 1.3 / kx; g.lineJoin = "round"; g.stroke(BODY);
+  g.restore();
+}
 const matOff = document.createElement("canvas");
 function drawMat(dt) {
   const m = S && S.mat;
@@ -1296,15 +1305,6 @@ function drawMat(dt) {
   g.filter = `blur(${Math.max(2, s * 0.35).toFixed(1)}px)`;
   g.drawImage(matOff, ox - sx * 0.5, oy - sy * 0.5, bw + sx, bh + sy);
   g.filter = "none";
-  // body outline lying on the mat, in 18x18 mat units
-  const U = (r, c) => P(r * rows / 18, c * cols / 18);
-  const rr = (r0, c0, r1, c1, rad) => { const [x0, y0] = U(r0, c0), [x1, y1] = U(r1, c1); g.beginPath(); g.roundRect ? g.roundRect(x0, y0, x1 - x0, y1 - y0, rad) : g.rect(x0, y0, x1 - x0, y1 - y0); g.stroke(); };
-  g.strokeStyle = "rgba(17,17,17,.2)"; g.lineWidth = 1.5;
-  const [hx, hy] = U(1.3, 9);
-  g.beginPath(); g.ellipse(hx, hy, 1.1 * sx * rows / 18, 1.7 * sy * cols / 18, 0, 0, 7); g.stroke();
-  rr(2.6, 4.2, 10.4, 13.8, 14);                 // torso and hips
-  rr(10.2, 4.8, 17.6, 8.6, 10);                 // legs
-  rr(10.2, 9.4, 17.6, 13.2, 10);
   // upper body: shown, not counted
   if (from > 0) {
     const [x1] = P(from, 0);
@@ -1312,10 +1312,12 @@ function drawMat(dt) {
     g.strokeStyle = "rgba(17,17,17,.08)"; g.lineWidth = 1;
     for (let k = -bh; k < x1 - ox; k += 9) { g.beginPath(); g.moveTo(ox + k, oy + bh); g.lineTo(ox + k + bh, oy); g.stroke(); }
     g.strokeStyle = "rgba(17,17,17,.35)"; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(x1, oy); g.lineTo(x1, oy + bh); g.stroke(); g.setLineDash([]);
-    g.save(); g.translate(ox + (x1 - ox) / 2, oy + bh / 2); g.rotate(-Math.PI / 2);
+    drawBody(g, ox, oy, bw, bh);
+    g.save(); g.translate(ox + (x1 - ox) * 0.74, oy + bh / 2); g.rotate(-Math.PI / 2);
     g.font = "600 11px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.45)"; g.textAlign = "center";
     g.fillText("HEAD · UPPER BODY", 0, -4); g.font = "400 10px Geist, sans-serif"; g.fillText("not counted", 0, 9); g.restore();
   }
+  if (!(from > 0)) drawBody(g, ox, oy, bw, bh);
   // lower zones
   const longest = (m.regions || []).reduce((a, r) => (!a || r.load_min > a.load_min ? r : a), null);
   g.font = "600 10.5px Geist, sans-serif"; g.textAlign = "left";
