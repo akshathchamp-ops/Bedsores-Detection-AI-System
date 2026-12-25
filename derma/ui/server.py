@@ -35,7 +35,7 @@ import numpy as np
 from ..engine import Engine, WoundWorker, state_dict
 from ..patient.animals import AnimalDetector, AnimalWorker
 from ..screen import QUIET, ScreenGuard, marker_bits, marker_png
-from ..sensors.mat import MatReader
+from ..sensors.mat import MatReader, PadCall
 from .alarm import Alarm
 from .voice import VoiceCommands
 from .cameras import camera_names, list_cameras
@@ -89,6 +89,7 @@ class Runner(threading.Thread):
         self.fps = 0.0                          # camera frames per second
         self.ai_fps = 0.0                       # analysed frames per second
         self.alarm = Alarm()
+        self.pad_call = PadCall()               # the pressure pad calls the nurse when it stays High
         # "help" calls the nurse, "stop" stops the alarm (handled with the other actions)
         self.voice = VoiceCommands(voice, lambda w: self.actions.append(
             {"action": "nurse", "value": w == "help", "source": f'said "{w}"'}))
@@ -115,7 +116,7 @@ class Runner(threading.Thread):
             else {"state": "off", "detail": "", "enabled": False, "far": 0}
         state["pointer"] = p.latest() if p is not None and p.enabled else None
         state["people"] = people
-        state["nurse"] = self.alarm.state()
+        state["nurse"] = dict(self.alarm.state(), pad_call=self.pad_call.enabled)
         state["voice"] = self.voice.state_dict()
         state["palms"] = p.latest_palms() if p is not None and p.enabled else None
         state["hand_pts"] = p.latest_hands() if p is not None and p.enabled else None
@@ -296,10 +297,22 @@ class Runner(threading.Thread):
         else:
             self.keep = None
 
+        self._watch_pad(st.mat_regions, now)
         state = state_dict(st, eng)
         state["camera"] = self._camera("paused" if self.paused else "live")
         state["settings"] = {"turn_minutes": eng.monitor.interval, "px_per_cm": eng.px_per_cm}
         self._publish(None, self._extras(state, now, people))
+
+    def _watch_pad(self, regions, now: float):
+        """High for 5 seconds on the pressure pad: call the nurse. Only with the pad's own values, never with
+        the demo values shown while no pad is connected (a chosen simulator counts, to try it out)."""
+        mat = self.engine.mat
+        real = mat.status == "live" or (mat.status == "simulated" and not getattr(mat, "fallback", False))
+        area = self.pad_call.update(regions if real else [], now)
+        if area and not self.alarm.active:
+            est = " (estimated)" if getattr(mat, "mode", "grid") == "load" else ""
+            self.alarm.start("pressure pad", f"{area.capitalize()}{est}: high for {self.pad_call.hold_s:.0f} seconds")
+            self.engine.log.write("alert", f"Nurse called by pressure pad: {self.alarm.detail}")
 
     def _apply_actions(self):
         while self.actions:
@@ -343,12 +356,14 @@ class Runner(threading.Thread):
             elif kind == "nurse":
                 on = bool(a.get("value", not self.alarm.active))
                 if on and not self.alarm.active:
-                    self.alarm.start()
+                    self.alarm.start(str(a.get("source") or "button")[:40])
                     eng.log.write("alert", f"Nurse called: bedsore pain alert ({a.get('source') or 'button'})")
                 elif not on and self.alarm.active:
                     secs = time.time() - self.alarm.since
                     self.alarm.stop()
                     eng.log.write("alert", f"Nurse alert stopped after {secs:.0f} s ({a.get('source') or 'button'})")
+            elif kind == "pad_call":
+                self.pad_call.enabled = bool(a.get("value", not self.pad_call.enabled))
             elif kind == "mat_zero":
                 eng.mat.zero_now()
                 eng.log.write("mat", "Mat zeroed: it now reads 0 with this load")

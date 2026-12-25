@@ -35,6 +35,8 @@ class Alarm:
     def __init__(self, player=None):
         self.active = False
         self.since = 0.0
+        self.source = ""                        # who called: button, wave, pressure pad, ...
+        self.detail = ""
         self.count = 0                          # times the alarm was started this session
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -46,12 +48,14 @@ class Alarm:
 
     def state(self) -> dict:
         return {"active": self.active, "since": self.since if self.active else None,
+                "source": self.source if self.active else "", "detail": self.detail if self.active else "",
                 "seconds": round(time.time() - self.since, 1) if self.active else 0,
                 "server_sound": bool(self.voice), "count": self.count}
 
-    def start(self):
+    def start(self, source: str = "", detail: str = ""):
         if self.active:
             return
+        self.source, self.detail = source, detail
         self.active, self.since = True, time.time()
         self.count += 1
         self._stop.clear()

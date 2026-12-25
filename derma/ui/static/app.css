@@ -154,6 +154,7 @@ kbd {
   .mz .n { font-size: 11.5px; line-height: 1.15; } .mz .l { font-size: 13.5px; }
   .mz .bar { height: 3px; } .mz .t { font-size: 9.5px; line-height: 1.15; letter-spacing: -.04em; }
 }
+.alarm-by b { display: block; font-size: 1.5em; line-height: 1.2; } .alarm-by span { display: block; opacity: .9; }
 .mz.ok { border-left-color: #16A34A; }
 .mz.warn { border-left-color: #D97706; background: #FFFBF3; }
 .mz.bad { border-left-color: #DC2626; background: #FEF5F5; }

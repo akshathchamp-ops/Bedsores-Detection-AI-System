@@ -167,6 +167,8 @@ $("btn-mat-zero").onclick = () => {
   b.classList.remove("ask"); setText(b, "Zero"); act("mat_zero");
 };
 $("btn-nurse").onclick = () => callNurse("button");
+let padSet = 0;
+$("l-pad").onchange = (e) => { padSet = performance.now(); act("pad_call", { value: e.target.checked }); };
 $("btn-nurse-stop").onclick = () => stopNurse("button");
 function setDrawer(on) { $("drawer").hidden = !on; $("scrim").hidden = !on; }
 $("btn-site").onclick = () => { const v = $("in-site").value; if (v) act("add_site", { site: v }); };
@@ -700,6 +702,8 @@ function renderAlarm() {
   $("alarm").hidden = !on;
   if (!on) { sirenOff(); return; }
   const sec = Math.round(n.seconds || 0);
+  const pad = !!n.active && n.source === "pressure pad";
+  $("alarm-by").hidden = !pad; setText($("alarm-area"), pad ? n.detail || "" : "");
   setText($("alarm-time"), n.active ? `Nurse called · ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}` : "Calling the nurse...");
   sirenOn(n.server_sound);
   if (!n.server_sound && window.speechSynthesis && Date.now() - audio.spokeT > 5000) {
@@ -806,6 +810,7 @@ function likelyWound(c) {            // the live bedsore classifier says yes (sa
   return !["not", "no_", "normal", "healthy", "negative", "intact"].some((k) => n.includes(k));
 }
 function renderPill() {
+  if (S.nurse && performance.now() - padSet > 1500) $("l-pad").checked = S.nurse.pad_call !== false;
   const n = S.nurse || {}, w = S.warnings || [], p = S.posture || {};
   const fix = (S.checks || []).filter((x) => !x.ok).length;
   const c = n.active ? ["bad", "Nurse called"] : WOUND ? woundPill()

@@ -886,6 +886,44 @@ def lower_start(h: int) -> int:
     return int(round(LOWER_FROM * h))
 
 
+HIGH = 0.66                  # a spot this strong is shown as "High" (the page uses the same number)
+
+
+class PadCall:
+    """Calls the nurse when the pressure stays High for hold_s seconds without a break.
+
+    One call each time it goes High: after someone stops the alarm it does not start again until the
+    pressure has been below High for rearm_s."""
+
+    def __init__(self, hold_s: float = 5.0, rearm_s: float = 3.0):
+        self.hold_s, self.rearm_s = hold_s, rearm_s
+        self.enabled = True
+        self.since: float | None = None         # High since
+        self.low_since: float | None = None
+        self.called = False
+
+    def update(self, regions: list[dict], now: float) -> str | None:
+        """regions: PressureModel.summary(), or [] when there are no real values.
+        Returns the body area to call the nurse for, once."""
+        top = max(regions, key=lambda r: r["peak"], default=None)
+        # a little lower once it has started, so noise at the limit does not restart the 5 seconds
+        limit = HIGH if self.since is None else HIGH - 0.04
+        if not self.enabled or top is None or top["peak"] < limit:
+            self.since = None
+            if self.low_since is None:
+                self.low_since = now
+            if now - self.low_since >= self.rearm_s:
+                self.called = False
+            return None
+        self.low_since = None
+        if self.since is None:
+            self.since = now
+        if self.called or now - self.since < self.hold_s:
+            return None
+        self.called = True
+        return top["name"]
+
+
 class PressureModel:
     """Minutes under pressure per cell and per region.
 

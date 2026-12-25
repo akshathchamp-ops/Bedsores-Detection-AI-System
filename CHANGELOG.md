@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.10.0
+- The pressure pad calls the nurse: when a spot stays High for 5 seconds the alarm starts, and the screen says "Called by pressure pad" with the body area. Stopping works as before (say "stop", wave both hands or press Stop); it calls again only after the pressure has gone down and come back. The demo values shown while no pad is connected never call. Switch it off under Settings.
+
 ## 2.9.1
 - Pressure mat: Zero asks "Is the bed empty? Press again" when someone is on the mat, so the readings can't be spoiled by accident.
 - One-sensor mat: the map glides to the new position when the patient turns instead of jumping, and with nobody in the bed it says "Bed empty" and how long the patient has been out.
