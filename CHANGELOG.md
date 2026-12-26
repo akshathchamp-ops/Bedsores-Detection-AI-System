@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.10.2
+- Pressure mat map: the hip, leg and heel spots of a one-sensor mat sit on the body's hips, legs and heels (the hip spot was on the forearm). The hip zones reach further in, the tailbone zone is narrower.
+
 ## 2.10.1
 - Pressure mat map: a real body silhouette lying on the mat, head to heels, instead of the simple outline.
 

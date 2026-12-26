@@ -188,3 +188,12 @@ def test_map_glides_to_the_new_position(tmp_path):
     assert start <= first < 0.5 * end                     # no jump
     eng._load_shape_at -= 5.0                             # a few seconds later: all the way there
     assert hips("left lateral") > 0.9 * end * mat.load.level
+
+
+def test_side_lying_presses_on_the_hip_not_the_arm():
+    # on the page's map the hips reach from about 0.27 to 0.73 of the mat's width; the arms are outside that
+    for posture, inside in (("left lateral", (0.27, 0.40)), ("right lateral", (0.60, 0.73))):
+        g = estimate_grid(1.0, posture, 90, 90)
+        rows = g[int(0.42 * 90):int(0.55 * 90)]
+        x = (np.unravel_index(rows.argmax(), rows.shape)[1] + 0.5) / 90
+        assert inside[0] < x < inside[1]

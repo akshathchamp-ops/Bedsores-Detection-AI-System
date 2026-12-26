@@ -45,7 +45,7 @@ The first time takes a few minutes to set up. Then the browser opens with your c
 python3 -m venv venv && source venv/bin/activate
 pip install -e ".[yolo,dev]"      # or: make install
 ollama pull gemma4:e4b            # only for wound outlines and typing
-pytest -q                         # 140 tests, no camera needed
+pytest -q                         # 141 tests, no camera needed
 derma-ui                          # live camera in the browser, no projector needed
 derma                             # bedside app with projector (same as: python -m derma)
 ```
