@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.11.0
+- Dark mode: the moon button at the top, or `D`. Remembered on that computer, in both Derma and Open Wound Detection. The pressure map has its own colours for it, so High stands out on the dark background.
+
 ## 2.10.2
 - Pressure mat map: the hip, leg and heel spots of a one-sensor mat sit on the body's hips, legs and heels (the hip spot was on the forearm). The hip zones reach further in, the tailbone zone is narrower.
 

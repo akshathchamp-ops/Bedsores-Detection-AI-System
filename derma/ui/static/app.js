@@ -79,6 +79,18 @@ function setView(v) {
 $("view-mode").onclick = (e) => { const b = e.target.closest("button[data-v]"); if (b) setView(b.dataset.v); };
 setView(viewMode);
 
+// dark mode: colours are in app.css (html.dark); INK is the ink of the drawings on the panels
+let dark = document.documentElement.classList.contains("dark");
+const INK = (a) => dark ? `rgba(240,241,243,${a})` : `rgba(17,17,17,${a})`;
+function setTheme(on) {
+  dark = on; localStorage.setItem("theme", on ? "dark" : "light");
+  document.documentElement.classList.toggle("dark", on);
+  $("btn-theme").title = on ? "Light mode (D)" : "Dark mode (D)"; $("btn-theme").setAttribute("aria-label", on ? "Light mode" : "Dark mode");
+  if (S && S.mat) drawSpark();
+}
+$("btn-theme").onclick = () => setTheme(!dark);
+if (dark) setTheme(true);                         // the button says "Light mode"
+
 const GUIDE = WOUND ? {
   title: "How Open Wound Detection works",
   steps: [["Point the camera at the wound", "Good light, about 30 cm away. Only a camera is needed."],
@@ -200,6 +212,7 @@ document.addEventListener("keydown", (e) => {
   if (k === "?") { setGuide($("guide").hidden); return; }
   if (k === "s") act("scan");
   else if (k === "n") callNurse("key");
+  else if (k === "d") setTheme(!dark);
   else if (k === "o") setDrawer($("drawer").hidden);
   else if (k === "t" && !WOUND) act("turn");
   else if (k === "p") togglePresent();
@@ -1126,8 +1139,10 @@ $("mat-mode").onclick = (e) => {
   const b = e.target.closest("button[data-m]"); if (!b) return;
   matMode = b.dataset.m; localStorage.setItem("mat-mode", matMode); matView.grid = null; renderMat();
 };
-const HEAT = [[0, [244, 243, 238]], [0.25, [252, 211, 77]], [0.5, [249, 115, 22]], [0.75, [220, 38, 38]], [1, [127, 29, 29]]];
+const HEAT_LIGHT = [[0, [244, 243, 238]], [0.25, [252, 211, 77]], [0.5, [249, 115, 22]], [0.75, [220, 38, 38]], [1, [127, 29, 29]]];
+const HEAT_DARK = [[0, [32, 34, 37]], [0.25, [161, 98, 7]], [0.5, [234, 88, 12]], [0.75, [239, 68, 68]], [1, [255, 156, 146]]];
 function heatColor(v) {
+  const HEAT = dark ? HEAT_DARK : HEAT_LIGHT;
   v = Math.max(0, Math.min(1, v));
   for (let i = 1; i < HEAT.length; i++) {
     if (v <= HEAT[i][0]) {
@@ -1230,18 +1245,18 @@ function drawWave(now) {
   if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const g = cv.getContext("2d"), X = (t) => W - ((now - t) / 60000) * W, Y = (v) => H - 3 - v * (H - 8);
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  g.strokeStyle = "#ECEBE6"; g.lineWidth = 1; g.setLineDash([3, 3]);
+  g.strokeStyle = dark ? "#3A3C41" : "#ECEBE6"; g.lineWidth = 1; g.setLineDash([3, 3]);
   g.beginPath(); g.moveTo(0, Y(0.3)); g.lineTo(W, Y(0.3)); g.stroke(); g.setLineDash([]);
-  g.fillStyle = "#B45309";
+  g.fillStyle = dark ? "#FBB04E" : "#B45309";
   for (const t of lwave.moves) { g.beginPath(); g.moveTo(X(t) - 4, 0); g.lineTo(X(t) + 4, 0); g.lineTo(X(t), 6); g.fill(); }
   const p = lwave.pts;
   if (p.length < 2) return;
   g.beginPath(); g.moveTo(X(p[0][0]), H);
   for (const [t, v] of p) g.lineTo(X(t), Y(v));
   g.lineTo(X(p[p.length - 1][0]), H); g.closePath();
-  g.fillStyle = "rgba(37,99,235,.12)"; g.fill();
+  g.fillStyle = dark ? "rgba(122,167,255,.18)" : "rgba(37,99,235,.12)"; g.fill();
   g.beginPath(); p.forEach(([t, v], i) => (i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))));
-  g.strokeStyle = "#2563EB"; g.lineWidth = 1.8; g.lineJoin = "round"; g.stroke();
+  g.strokeStyle = dark ? "#7AA7FF" : "#2563EB"; g.lineWidth = 1.8; g.lineJoin = "round"; g.stroke();
 }
 
 function drawSpark() {
@@ -1250,7 +1265,7 @@ function drawSpark() {
   if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
   const g = cv.getContext("2d"), h = matView.hist;
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  g.strokeStyle = "#ECEBE6"; g.lineWidth = 1;
+  g.strokeStyle = dark ? "#3A3C41" : "#ECEBE6"; g.lineWidth = 1;
   for (const v of [0.35, 0.66]) { g.beginPath(); g.moveTo(0, H - v * (H - 4) - 2); g.lineTo(W, H - v * (H - 4) - 2); g.stroke(); }
   if (h.length < 2) return;
   const X = (i) => W - (h.length - 1 - i) * (W / 119), Y = (v) => H - v * (H - 4) - 2;
@@ -1266,8 +1281,8 @@ const BODY = new Path2D("M0 -7L4 -19L11 -31L22 -42L34 -46L61 -45L64 -49L66 -50L7
 function drawBody(g, ox, oy, bw, bh) {
   const kx = bw * 0.965 / 1000, ky = bh * 0.76 / 312;     // always as wide on the mat, so the spots stay on it
   g.save(); g.translate(ox + bw * 0.017, oy + bh / 2); g.scale(kx, ky);
-  g.fillStyle = "rgba(17,17,17,.2)"; g.fill(BODY);
-  g.strokeStyle = "rgba(17,17,17,.5)"; g.lineWidth = 1.3 / kx; g.lineJoin = "round"; g.stroke(BODY);
+  g.fillStyle = INK(.2); g.fill(BODY);
+  g.strokeStyle = INK(.5); g.lineWidth = 1.3 / kx; g.lineJoin = "round"; g.stroke(BODY);
   g.restore();
 }
 const matOff = document.createElement("canvas");
@@ -1308,13 +1323,13 @@ function drawMat(dt) {
   // upper body: shown, not counted
   if (from > 0) {
     const [x1] = P(from, 0);
-    g.fillStyle = "rgba(250,249,246,.8)"; g.fillRect(ox, oy, x1 - ox, bh);
-    g.strokeStyle = "rgba(17,17,17,.08)"; g.lineWidth = 1;
+    g.fillStyle = dark ? "rgba(24,25,27,.75)" : "rgba(250,249,246,.8)"; g.fillRect(ox, oy, x1 - ox, bh);
+    g.strokeStyle = INK(.08); g.lineWidth = 1;
     for (let k = -bh; k < x1 - ox; k += 9) { g.beginPath(); g.moveTo(ox + k, oy + bh); g.lineTo(ox + k + bh, oy); g.stroke(); }
-    g.strokeStyle = "rgba(17,17,17,.35)"; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(x1, oy); g.lineTo(x1, oy + bh); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = INK(.35); g.setLineDash([5, 4]); g.beginPath(); g.moveTo(x1, oy); g.lineTo(x1, oy + bh); g.stroke(); g.setLineDash([]);
     drawBody(g, ox, oy, bw, bh);
     g.save(); g.translate(ox + (x1 - ox) * 0.74, oy + bh / 2); g.rotate(-Math.PI / 2);
-    g.font = "600 11px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.45)"; g.textAlign = "center";
+    g.font = "600 11px Geist, sans-serif"; g.fillStyle = INK(.45); g.textAlign = "center";
     g.fillText("HEAD · UPPER BODY", 0, -4); g.font = "400 10px Geist, sans-serif"; g.fillText("not counted", 0, 9); g.restore();
   }
   if (!(from > 0)) drawBody(g, ox, oy, bw, bh);
@@ -1324,12 +1339,12 @@ function drawMat(dt) {
   for (const r of m.regions || []) {
     const [c0, r0, c1, r1] = r.box, [x0, y0] = P(r0, c0), [x1, y1] = P(r1, c1);
     const [lc] = r.risk >= 1 ? ["bad"] : LEVEL(r.peak);
-    const col = { bad: "#B91C1C", warn: "#B45309", ok: "rgba(21,128,61,.75)", none: "rgba(17,17,17,.18)" }[lc];
+    const col = (dark ? { bad: "#FF7B7B", warn: "#FBB04E", ok: "rgba(74,222,128,.75)", none: INK(.22) } : { bad: "#B91C1C", warn: "#B45309", ok: "rgba(21,128,61,.75)", none: INK(.18) })[lc];
     const pulse = r === longest && r.risk >= 0.75 ? 0.5 + 0.5 * Math.sin(performance.now() / 220) : 0;
     g.strokeStyle = col; g.lineWidth = lc === "none" ? 1 : 1.6 + pulse * 2;
     g.beginPath(); g.roundRect ? g.roundRect(x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4, 5) : g.rect(x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4); g.stroke();
     if (x1 - x0 > 46 && y1 - y0 > 20) {
-      g.fillStyle = "rgba(17,17,17,.62)";
+      g.fillStyle = INK(.62);
       g.fillText(r.name.replace("left ", "L ").replace("right ", "R "), x0 + 6, y0 + 14);
     }
   }
@@ -1347,14 +1362,14 @@ function drawMat(dt) {
     g.fillStyle = "#fff"; g.fillText(txt, tx + 5, ty + 13);
   }
   g.restore();
-  g.font = "600 10px Geist, sans-serif"; g.fillStyle = "rgba(17,17,17,.45)"; g.textAlign = "right";
+  g.font = "600 10px Geist, sans-serif"; g.fillStyle = INK(.45); g.textAlign = "right";
   g.fillText("FEET →", ox + bw - 6, oy + bh - 6); g.textAlign = "left";
   if (m.estimated) {                             // one load sensor: say plainly that the spots are worked out
     const txt = m.sensor && !m.sensor.in_bed ? "Bed empty" : `Estimated · ${pname(m.estimated_from || "supine").toLowerCase()}`;
     g.font = "600 10.5px Geist, sans-serif";
     const tw = g.measureText(txt).width + 12, tx = ox + bw - tw - 6, ty = oy + 6;
-    g.fillStyle = "rgba(255,255,255,.85)"; g.beginPath(); g.roundRect ? g.roundRect(tx, ty, tw, 18, 9) : g.rect(tx, ty, tw, 18); g.fill();
-    g.fillStyle = "rgba(17,17,17,.6)"; g.fillText(txt, tx + 6, ty + 12.5);
+    g.fillStyle = dark ? "rgba(27,28,30,.88)" : "rgba(255,255,255,.85)"; g.beginPath(); g.roundRect ? g.roundRect(tx, ty, tw, 18, 9) : g.rect(tx, ty, tw, 18); g.fill();
+    g.fillStyle = INK(.6); g.fillText(txt, tx + 6, ty + 12.5);
   }
 }
 
