@@ -16,3 +16,4 @@ reports/
 out/
 calibration.json
 *.task
+*.egg-info/
