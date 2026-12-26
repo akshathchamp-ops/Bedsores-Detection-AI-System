@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.0
+- Animal joints: 17 points and a skeleton on dogs, cats, horses, cows, sheep and other mammals (the three largest in view), with the joints where pressure sores form in orange. RTMPose trained on AP-10K; the model downloads once. Birds are outlined only.
+- An animal's paw never counts as a hand: it can't move the cursor, press a button, call the nurse or stop the alarm. A person stroking the animal keeps their own hands.
+
 ## 2.11.0
 - Dark mode: the moon button at the top, or `D`. Remembered on that computer, in both Derma and Open Wound Detection. The pressure map has its own colours for it, so High stands out on the dark background.
 

@@ -416,12 +416,14 @@ def state_dict(s: FrameState, eng: Engine) -> dict:
         "guide": {"posture": target, "turning": turning, "steps": guide_for(target)},
         "animals": {
             "state": eng.animals.state, "detail": eng.animals.detail,
+            "joints": {"state": eng.animals.joints_state, "detail": eng.animals.joints_detail},
             "species": s.animal_species,
             "still_min": _r(s.animal_still_min, 2),
             "turn_minutes": TURN_MINUTES.get(s.animal_species or "", None),
             "points": PRESSURE_POINTS.get(s.animal_species or "", []),
             "items": [{"species": a.species, "label": a.label, "confidence": _r(a.confidence, 2),
                        "box": [_r(v) for v in a.box],
+                       "joints": None if a.joints is None else [[_r(x), _r(y), _r(c, 2)] for x, y, c in a.joints],
                        "poly": None if a.poly is None else [[_r(x), _r(y)] for x, y in a.poly]}
                       for a in s.animals],
         },

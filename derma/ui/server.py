@@ -34,6 +34,7 @@ import numpy as np
 
 from ..engine import Engine, WoundWorker, state_dict
 from ..patient.animals import AnimalDetector, AnimalWorker
+from ..patient.animal_pose import AnimalPose
 from ..screen import QUIET, ScreenGuard, marker_bits, marker_png
 from ..sensors.mat import MatReader, PadCall
 from .alarm import Alarm
@@ -277,6 +278,7 @@ class Runner(threading.Thread):
         st = eng.step(frame)
         if self.pointer is not None and self.pointer.enabled:
             self.pointer.set_pose(eng.last_landmarks, now)      # finds far-away hands, and the cursor box
+            self.pointer.set_animals(st.animals, eng.animals.latest_people(), now)      # paws never control anything
 
         people, keep_polys = [], []
         for a in eng.animals.latest_people():
@@ -571,7 +573,8 @@ def build_runner(args) -> Runner:
         detector = partial(AnimalDetector, animals=not args.no_animals, people=not args.no_people)
         eng = Engine(PoseSegmenter(args.pose_model, num_poses=max(1, args.poses)), WoundWorker(not args.no_wound),
                      args.turn_minutes, args.px_per_cm, args.wound_site, args.log_dir,
-                     animals=AnimalWorker(yolo, detector), mat=build_mat(args))
+                     animals=AnimalWorker(yolo, detector, joints_factory=None if args.no_animals else AnimalPose),
+                     mat=build_mat(args))
         eng.log.write("session", f"Open Wound Detection started. Camera {args.camera}" if args.edition == "wound" else
                       f"Session started. Camera {args.camera}, turn interval {args.turn_minutes:.0f} min")
         return eng

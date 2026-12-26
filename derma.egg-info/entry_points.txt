@@ -1,0 +1,4 @@
+[console_scripts]
+derma = derma.app:main
+derma-eval = derma.evaluation.evaluate:main
+derma-ui = derma.ui.server:main

@@ -21,6 +21,9 @@ The same hand is kept from one frame to the next (no jumping between two hands),
 hysteresis (no flicker between pinched and open), and an open hand reports its palm position so
 the page can see a wave (waving at the camera calls the nurse). Every hand's 21 points are kept
 for drawing on the video.
+
+People only: a "hand" that is really an animal's paw (set_animals) is dropped before anything else
+sees it, so an animal can't move the cursor, press anything, call the nurse or stop the alarm.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ import time
 import cv2
 import numpy as np
 
+from ..patient.animal_pose import is_paw
 from ..projection.touch import fingertip_and_pinch
 
 WRIST = 0
@@ -98,6 +102,8 @@ class HandPointer:
         self.far = 0                            # hands found only in a close-up, last frame
         self._pinch = False
         self.pose: tuple[np.ndarray, float] | None = None
+        self.zoo: tuple[list, list, float] = ([], [], 0.0)      # animals, people, when an animal was last seen
+        self.paws = 0                           # "hands" dropped because they are an animal's, last frame
         self.box = None                         # smoothed cursor box in front of the body
         if enabled:
             threading.Thread(target=self._loop, args=(tracker_factory, crop_factory), daemon=True,
@@ -112,6 +118,25 @@ class HandPointer:
         with self.lock:
             self.pose = None if landmarks is None else (np.array(landmarks, np.float32),
                                                          time.time() if now is None else now)
+
+    def set_animals(self, animals, people, now: float | None = None) -> None:
+        """Animals and people in view. An animal the detector loses is remembered for a second."""
+        now = time.time() if now is None else now
+        with self.lock:
+            if animals:
+                self.zoo = (list(animals), list(people), now)
+            elif now - self.zoo[2] > 1.0:
+                self.zoo = ([], [], self.zoo[2])
+            else:
+                self.zoo = (self.zoo[0], list(people), self.zoo[2])
+
+    def _human(self, hands, shape) -> list:
+        with self.lock:
+            animals, people, _ = self.zoo
+        if not animals:
+            return hands
+        fh, fw = shape[:2]
+        return [h for h in hands if not is_paw(_palm(h) / (fw, fh), animals, people, fw / fh)]
 
     def _pose_now(self):
         with self.lock:
@@ -167,7 +192,10 @@ class HandPointer:
             except Exception as e:
                 self.state, self.detail = "unavailable", str(e)
                 return
+            seen = len(hands) + len(far)
+            hands, far = self._human(hands, f.shape), self._human(far, f.shape)
             hands += far
+            self.paws = seen - len(hands)
             palms = palm_list(hands, f.shape)
             p = pick_pointer(hands, f.shape, g, prev=self._prev, was_pinch=self._pinch, pose=pose, box=self.box)
             if p is not None:

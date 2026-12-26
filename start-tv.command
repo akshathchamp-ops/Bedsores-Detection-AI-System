@@ -37,6 +37,8 @@ STAMP="$(shasum pyproject.toml 2>/dev/null || sha1sum pyproject.toml)"
 if [ "$STAMP" != "$(cat venv/.installed 2>/dev/null)" ]; then
   venv/bin/python -m pip install -q --upgrade pip
   venv/bin/python -m pip install -q -e ".[yolo]" || fail "Install failed. Send a screenshot of this window."
+  # animal joints: optional, animals are still found without them
+  venv/bin/python -m pip install -q -e ".[yolo,animals]" || echo "Animal joints could not be installed; everything else works."
   # voice commands ("help" / "stop"): optional, Derma runs without them if this fails
   venv/bin/python -m pip install -q -e ".[yolo,voice]" || echo "Voice commands could not be installed; everything else works."
   echo "$STAMP" > venv/.installed

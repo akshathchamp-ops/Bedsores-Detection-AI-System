@@ -4,8 +4,8 @@ Uses a YOLO segmentation model trained on COCO, which knows 10 animals:
 bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe.
 The weights (yolo11n-seg.pt, about 6 MB) download once into the models folder.
 
-Body pose, posture and pressure-zone placement are human-only (MediaPipe). For animals we give
-the species-specific pressure points to check and pad, and a turn reminder based on how long
+Each mammal also gets 17 joints (animal_pose.py). Posture and pressure-zone placement are human-only
+(MediaPipe). For animals we give the species-specific pressure points to check and pad, and a turn reminder based on how long
 the animal has stayed still.
 """
 
@@ -20,9 +20,12 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .animal_pose import NO_JOINTS, match, smooth
+
 COCO_ANIMALS = {14: "bird", 15: "cat", 16: "dog", 17: "horse", 18: "sheep", 19: "cow",
                 20: "elephant", 21: "bear", 22: "zebra", 23: "giraffe"}
 
+MAX_JOINTS = 3         # joints for the three largest animals in view
 WEIGHTS = "yolo11n-seg.pt"
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-seg.pt"
 
@@ -53,6 +56,7 @@ class Animal:
     confidence: float
     box: tuple[float, float, float, float]  # x1, y1, x2, y2 as fractions of the frame
     poly: np.ndarray | None = None          # (N, 2) outline, fractions of the frame
+    joints: np.ndarray | None = None        # (17, 3) x, y, score: see animal_pose.JOINTS
 
     @property
     def label(self) -> str:
@@ -181,7 +185,8 @@ class AnimalWorker:
     state: off | loading | ready | unavailable
     """
 
-    def __init__(self, enabled: bool, detector_factory=AnimalDetector, interval: float = 0.25):
+    def __init__(self, enabled: bool, detector_factory=AnimalDetector, interval: float = 0.25,
+                 joints_factory=None, busy_interval: float = 0.03):
         self.lock = threading.Lock()
         self.frame = None
         self.animals: list[Animal] = []
@@ -192,8 +197,14 @@ class AnimalWorker:
         self.detail = ""
         self.running = True
         self.interval = interval
+        self.busy_interval = busy_interval      # with an animal in view: more often, so the joints follow
+        self.joints_state = "loading" if enabled and joints_factory is not None else "off"
+        self.joints_detail = ""
+        self.joints = None
         if enabled:
             threading.Thread(target=self._loop, args=(detector_factory,), daemon=True).start()
+            if joints_factory is not None:
+                threading.Thread(target=self._load_joints, args=(joints_factory,), daemon=True).start()
 
     def push(self, frame):
         with self.lock:
@@ -207,6 +218,25 @@ class AnimalWorker:
         """People from the newest frame the model finished (empty when that is too old)."""
         with self.lock:
             return list(self.people) if time.time() - self.people_ts <= max_age else []
+
+    def _load_joints(self, factory):
+        """In its own thread: finding animals does not wait for this download, or need it."""
+        try:
+            self.joints = factory()
+            self.joints_state = "ready"
+        except Exception as e:
+            self.joints_state, self.joints_detail = "unavailable", str(e)
+
+    def _add_joints(self, frame, found: list[Animal], before: list[Animal]) -> None:
+        if self.joints is None:
+            return
+        try:
+            for a in [a for a in found if a.species not in NO_JOINTS][:MAX_JOINTS]:
+                i = match(a.box, [b.box for b in before])
+                a.joints = smooth(self.joints(frame, a.box), before[i].joints if i is not None else None,
+                                  max(a.box[2] - a.box[0], a.box[3] - a.box[1]))
+        except Exception as e:
+            self.joints, self.joints_state, self.joints_detail = None, "unavailable", str(e)
 
     def _loop(self, factory):
         try:
@@ -226,12 +256,13 @@ class AnimalWorker:
             except Exception as e:
                 self.state, self.detail = "unavailable", str(e)
                 return
+            self._add_joints(f, found, self.animals)
             with self.lock:
                 self.animals = found
                 self.people = list(getattr(detector, "last_people", []))
                 self.people_ts = time.time()
                 self.seq += 1
-            time.sleep(self.interval)
+            time.sleep(self.busy_interval if found else self.interval)
 
 
 class AnimalTracker:

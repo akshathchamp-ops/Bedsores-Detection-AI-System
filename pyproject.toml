@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "derma"
-version = "2.11.0"
+version = "2.12.0"
 description = "Camera + projector assistant for bedsores (pressure injuries) and open wounds. Research prototype."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 yolo = ["ultralytics>=8.3", "huggingface_hub>=0.23", "pillow>=10"]
+animals = ["onnxruntime>=1.17"]
 voice = ["vosk>=0.3.44", "sounddevice>=0.4.6"]
 dev = ["pytest>=8"]
 

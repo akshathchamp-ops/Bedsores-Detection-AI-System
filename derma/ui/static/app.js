@@ -12,6 +12,9 @@ const pname = (p) => POSTURE_NAMES[p] || p;
 const nextName = (p) => (p === "left lateral" || p === "right lateral") ? `${pname(p)}, 30° tilt` : pname(p);
 const KIND = { posture: "Position", scan: "Wound", alert: "Alert", wound_site: "Site", touch: "Touch", session: "Session", settings: "Settings", animal: "Animal", mat: "Mat" };
 const TISSUE = [["granulation", "#C2413B"], ["slough", "#E3B341"], ["necrotic", "#2B2B2B"], ["epithelial", "#E9A6B5"], ["other", "#CFCFC9"]];
+// animal joints (AP-10K): see derma/patient/animal_pose.py. ANIMAL_BONY: joints where pressure sores form
+const ANIMAL_BONES = [[0, 1], [0, 2], [1, 2], [2, 3], [3, 4], [3, 5], [5, 6], [6, 7], [3, 8], [8, 9], [9, 10], [4, 11], [11, 12], [12, 13], [4, 14], [14, 15], [15, 16]];
+const ANIMAL_BONY = new Set([5, 6, 8, 9, 11, 12, 14, 15]), JOINT_MIN = 0.4;
 const SKELETON = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32]];
 // thin lines between the other tracked points: face, hands, feet
 const FINE = [[0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
@@ -467,6 +470,20 @@ function draw(X) {
       } else {
         const [x1, y1] = P(a.box[0], a.box[1]), [x2, y2] = P(a.box[2], a.box[3]);
         g.strokeStyle = "#2563EB"; g.lineWidth = 2; g.strokeRect(Math.min(x1, x2), y1, Math.abs(x2 - x1), y2 - y1);
+      }
+      if (a.joints) {
+        const js = a.joints.map((j) => j[2] >= JOINT_MIN ? P(j[0], j[1]) : null);
+        g.lineCap = "round";
+        for (const [w, c] of [[5, "rgba(17,17,17,.55)"], [2.5, "#fff"]]) {
+          g.strokeStyle = c; g.lineWidth = w; g.beginPath();
+          for (const [i, k] of ANIMAL_BONES) if (js[i] && js[k]) { g.moveTo(...js[i]); g.lineTo(...js[k]); }
+          g.stroke();
+        }
+        js.forEach((p, i) => {
+          if (!p) return;
+          g.fillStyle = ANIMAL_BONY.has(i) ? "#F59E0B" : "#60A5FA"; g.strokeStyle = "#fff"; g.lineWidth = 1.5;
+          g.beginPath(); g.arc(p[0], p[1], ANIMAL_BONY.has(i) ? 5.5 : 4, 0, 7); g.fill(); g.stroke();
+        });
       }
       const [x1] = P(a.box[0], a.box[1]), [x2] = P(a.box[2], a.box[1]), [, y] = P(0, a.box[1]);
       tagAt(g, Math.min(x1, x2), Math.max(2, y - 22), `${a.label} · ${num(a.confidence, 2)}`, "#2563EB");
@@ -1016,11 +1033,15 @@ function renderAnimal() {
   const frac = limit ? Math.min(1, an.still_min / limit) : 0;
   const cls = frac >= 1 ? "bad" : frac > 0.8 ? "warn" : "ok";
   const others = items.filter((a) => a !== main);
+  const jt = an.joints || {}, seen = main && main.joints ? main.joints.filter((j) => j[2] >= JOINT_MIN).length : 0;
+  const joints = main && main.joints ? `${seen} of 17 in view` : jt.state === "loading" ? "Loading the joints model"
+    : jt.state === "unavailable" ? `<span title="${esc(jt.detail)}">Not available</span>` : an.species === "bird" ? "Not for birds" : "";
   setHTML($("animal"), `
     <div class="big">${esc(an.species.charAt(0).toUpperCase() + an.species.slice(1))}</div>
     <div class="sub">${main ? `Detected ${num(main.confidence, 2)} confidence` : "Out of view; last seen recently"}</div>
     <div class="divider"></div>
     <div class="kv">
+      ${joints ? `<span class="k">Joints</span><span class="v">${joints}</span>` : ""}
       <span class="k">Still for</span><span class="v mono">${hms(an.still_min)}</span>
       ${limit ? `<span class="k">Turn due</span><span class="v">${frac >= 1 ? `<span style="color:var(--bad)">Now</span>` : `after ${limit} min still`}</span>
       <span class="k"></span><span class="v"><div class="bar ${cls}"><i style="width:${(frac * 100).toFixed(1)}%"></i></div></span>` : ""}
