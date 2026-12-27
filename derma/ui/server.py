@@ -306,7 +306,7 @@ class Runner(threading.Thread):
         self._publish(None, self._extras(state, now, people))
 
     def _watch_pad(self, regions, now: float):
-        """High for 5 seconds on the pressure pad: call the nurse. Only with the pad's own values, never with
+        """High for 2 seconds on the pressure pad: call the nurse. Only with the pad's own values, never with
         the demo values shown while no pad is connected (a chosen simulator counts, to try it out)."""
         mat = self.engine.mat
         real = mat.status == "live" or (mat.status == "simulated" and not getattr(mat, "fallback", False))

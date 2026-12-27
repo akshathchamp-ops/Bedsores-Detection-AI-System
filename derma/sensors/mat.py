@@ -896,7 +896,7 @@ class PadCall:
     One call each time it goes High: after someone stops the alarm it does not start again until the
     pressure has been below High for rearm_s."""
 
-    def __init__(self, hold_s: float = 5.0, rearm_s: float = 3.0):
+    def __init__(self, hold_s: float = 2.0, rearm_s: float = 3.0):
         self.hold_s, self.rearm_s = hold_s, rearm_s
         self.enabled = True
         self.since: float | None = None         # High since
@@ -907,7 +907,7 @@ class PadCall:
         """regions: PressureModel.summary(), or [] when there are no real values.
         Returns the body area to call the nurse for, once."""
         top = max(regions, key=lambda r: r["peak"], default=None)
-        # a little lower once it has started, so noise at the limit does not restart the 5 seconds
+        # a little lower once it has started, so noise at the limit does not restart the 2 seconds
         limit = HIGH if self.since is None else HIGH - 0.04
         if not self.enabled or top is None or top["peak"] < limit:
             self.since = None

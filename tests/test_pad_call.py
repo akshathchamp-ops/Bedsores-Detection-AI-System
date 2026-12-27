@@ -1,4 +1,4 @@
-"""The pressure pad calls the nurse when the pressure stays High for 5 seconds."""
+"""The pressure pad calls the nurse when the pressure stays High for 2 seconds."""
 
 from types import SimpleNamespace
 
@@ -20,15 +20,15 @@ def feed(pad, peak, t0, t1):
     return calls
 
 
-def test_calls_once_after_five_seconds_of_high():
+def test_calls_once_after_two_seconds_of_high():
     pad = PadCall()
-    assert feed(pad, 0.9, 0, 4.8) == []
-    assert feed(pad, 0.9, 4.9, 60) == [("sacrum", 5.0)]          # and not again while it stays high
+    assert feed(pad, 0.9, 0, 1.8) == []
+    assert feed(pad, 0.9, 1.9, 60) == [("sacrum", 2.0)]          # and not again while it stays high
 
 
 def test_a_short_press_or_medium_does_not_call():
     pad = PadCall()
-    assert feed(pad, 0.9, 0, 4) + feed(pad, 0.2, 4.1, 5) + feed(pad, 0.9, 5.1, 9.5) == []
+    assert feed(pad, 0.9, 0, 1.5) + feed(pad, 0.2, 1.6, 2.5) + feed(pad, 0.9, 2.6, 4.2) == []
     assert feed(PadCall(), 0.6, 0, 30) == []
 
 
@@ -62,7 +62,7 @@ def _run(status, fallback=False, mode="grid"):
 
 def test_the_alarm_says_the_pressure_pad_called():
     st, log = _run("live")
-    assert st["active"] and st["source"] == "pressure pad" and st["detail"] == "Sacrum: high for 5 seconds"
+    assert st["active"] and st["source"] == "pressure pad" and st["detail"] == "Sacrum: high for 2 seconds"
     assert len(log) == 1 and "pressure pad" in log[0][1]
     assert "(estimated)" in _run("live", mode="load")[0]["detail"]
 

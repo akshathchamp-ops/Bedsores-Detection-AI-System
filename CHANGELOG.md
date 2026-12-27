@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.12.1
+- The pressure pad calls the nurse after a spot stays High for 2 seconds (was 5). It can still be switched off in Settings.
+
 ## 2.12.0
 - Animal joints: 17 points and a skeleton on dogs, cats, horses, cows, sheep and other mammals (the three largest in view), with the joints where pressure sores form in orange. RTMPose trained on AP-10K; the model downloads once. Birds are outlined only.
 - An animal's paw never counts as a hand: it can't move the cursor, press a button, call the nurse or stop the alarm. A person stroking the animal keeps their own hands.
